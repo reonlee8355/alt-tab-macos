@@ -539,8 +539,8 @@ class TilesView {
 
     private static func gridInput(_ tiles: [(index: Int, view: TileView)], _ height: CGFloat, _ widthMax: CGFloat) -> TileGridLayout.Input {
         TileGridLayout.Input(widths: tiles.map { $0.view.frame.size.width }, tileHeight: height, widthMax: widthMax,
-            padding: Appearance.interCellPadding,
-            isLeftToRight: App.shared.userInterfaceLayoutDirection == .leftToRight)
+            padding: Appearance.interCellPadding, isLeftToRight: App.shared.userInterfaceLayoutDirection == .leftToRight,
+            maxItemsPerRow: Appearance.maxTilesPerRow)
     }
 
     private static func layoutTileViews(_ widthMax: CGFloat) -> (CGFloat, CGFloat, CGFloat, [Int])? {

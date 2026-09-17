@@ -9,6 +9,7 @@ class Appearance {
     static var cellCornerRadius = CGFloat(1000)
     static var edgeInsetsSize = CGFloat(1000)
     static var maxWidthOnScreen = CGFloat(1000)
+    static var maxTilesPerRow: Int?
     static var rowsCount = CGFloat(1000)
     static var iconSize = CGFloat(1000)
     static var fontHeight = CGFloat(3)
@@ -17,7 +18,8 @@ class Appearance {
     static var windowMaxWidthInRow = CGFloat(1000)
 
     // size: constants
-    static let maxHeightOnScreen = CGFloat(0.8)
+    static var maxHeightOnScreen = CGFloat(0.95)
+    static let expandedThumbnailsCoverage = CGFloat(0.99)
     static let interCellPadding = CGFloat(1)
     static let intraCellPadding = CGFloat(5)
     static let appIconLabelSpacing = CGFloat(2)
@@ -51,7 +53,17 @@ class Appearance {
 
     private static func updateSize() {
         let isHorizontalScreen = NSScreen.preferred.isHorizontal()
-        maxWidthOnScreen = AppearanceTestable.comfortableWidth(NSScreen.preferred.physicalSize().map { $0.width })
+        let usesExpandedThumbnailGrid = currentStyle == .thumbnails &&
+            isHorizontalScreen &&
+            (currentSize == .large || currentSize == .auto)
+        let visibleFrame = NSScreen.preferred.visibleFrame
+        maxWidthOnScreen = usesExpandedThumbnailGrid
+            ? expandedThumbnailsCoverage
+            : AppearanceTestable.comfortableWidth(NSScreen.preferred.physicalSize().map { $0.width })
+        maxHeightOnScreen = usesExpandedThumbnailGrid ? expandedThumbnailsCoverage : 0.95
+        maxTilesPerRow = usesExpandedThumbnailGrid
+            ? AppearanceTestable.expandedThumbnailColumns(visibleFrame.width / visibleFrame.height)
+            : nil
         let sizeToApply: AppearanceSizePreference = currentSize == .auto ? .large : currentSize
         resolvedSize = sizeToApply
         applyConcreteSize(sizeToApply, isHorizontalScreen)
@@ -115,8 +127,15 @@ class Appearance {
                 iconSize = 28
                 fontHeight = 16
         }
-        let tilesPanelRatio = (NSScreen.preferred.frame.width * maxWidthOnScreen) / (NSScreen.preferred.frame.height * maxHeightOnScreen)
+        let visibleFrame = NSScreen.preferred.visibleFrame
+        let tilesPanelRatio = (visibleFrame.width * maxWidthOnScreen) / (visibleFrame.height * maxHeightOnScreen)
         (windowMinWidthInRow, windowMaxWidthInRow) = AppearanceTestable.goodValuesForThumbnailsWidthMinMax(tilesPanelRatio, rowsCount)
+        // The row cap must also influence tile sizing. Without this, relaxing the cap from four to five
+        // leaves landscape thumbnails wide enough that only four fit, even though the grid permits five.
+        if let maxTilesPerRow {
+            // Keep a small allowance for rounded tile widths and the padding before, between, and after them.
+            windowMaxWidthInRow = min(windowMaxWidthInRow, 0.98 / CGFloat(maxTilesPerRow))
+        }
     }
 
     private static func appIconsSize(_ size: AppearanceSizePreference) {

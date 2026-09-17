@@ -1,6 +1,17 @@
 import XCTest
 
 final class AppearanceTests: XCTestCase {
+    func testExpandedThumbnailColumnsFollowDisplayAspectRatio() {
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(16.0 / 10.0), 5)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(16.0 / 9.0), 5)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(2.09), 5)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(2.1), 6)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(21.0 / 9.0), 6)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(2.99), 6)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(3.0), 7)
+        XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(32.0 / 9.0), 7)
+    }
+
     // TODO add 6, 7, 8 rowsCount and reuse vertical screens data from bellow
     func testGoodValuesForThumbnailsWidthMinMax() throws {
         var actual: (CGFloat, CGFloat)

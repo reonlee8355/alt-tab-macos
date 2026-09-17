@@ -1,7 +1,8 @@
 import Foundation
 
 /// The switcher's grid, as arithmetic. Tiles of a fixed height and their own widths are laid left to right
-/// (or right to left) until the next one would cross `widthMax`, then a new row starts. `TilesView` owns the
+/// (or right to left) until the next one would cross `widthMax` or the optional row item limit, then a new row
+/// starts. `TilesView` owns the
 /// AppKit half — measuring a tile, assigning a frame, sizing the panel — and this owns the placement, so the
 /// wrapping, the totals the panel is sized from, and the row centering can be pinned by unit tests at any
 /// width, any tile size and either writing direction.
@@ -15,13 +16,16 @@ enum TileGridLayout {
         var widthMax: CGFloat
         var padding: CGFloat
         var isLeftToRight: Bool
+        var maxItemsPerRow: Int?
 
-        init(widths: [CGFloat], tileHeight: CGFloat, widthMax: CGFloat, padding: CGFloat, isLeftToRight: Bool = true) {
+        init(widths: [CGFloat], tileHeight: CGFloat, widthMax: CGFloat, padding: CGFloat, isLeftToRight: Bool = true,
+             maxItemsPerRow: Int? = nil) {
             self.widths = widths
             self.tileHeight = tileHeight
             self.widthMax = widthMax
             self.padding = padding
             self.isLeftToRight = isLeftToRight
+            self.maxItemsPerRow = maxItemsPerRow
         }
     }
 
@@ -47,7 +51,8 @@ enum TileGridLayout {
         rows.append([Int]())
         for (index, width) in input.widths.enumerated() {
             let nextX = projectedX(currentX, width, input).rounded(.down)
-            if needsNewRow(nextX, input) {
+            let reachedItemsLimit = input.maxItemsPerRow.map { rows[rows.count - 1].count >= $0 } ?? false
+            if reachedItemsLimit || needsNewRow(nextX, input) {
                 currentX = startingX
                 currentY = (currentY + input.tileHeight + input.padding).rounded(.down)
                 origins.append(CGPoint(x: originX(currentX, width, input), y: currentY))

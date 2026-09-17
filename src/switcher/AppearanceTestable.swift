@@ -1,6 +1,14 @@
 import Foundation
 
 class AppearanceTestable {
+    /// Keep thumbnail density proportional to the usable shape of the selected display. Physical display
+    /// dimensions are deliberately ignored because many monitors omit them or report scaled values.
+    static func expandedThumbnailColumns(_ aspectRatio: CGFloat) -> Int {
+        if aspectRatio >= 3.0 { return 7 } // 32:9-class super-ultrawide
+        if aspectRatio >= 2.1 { return 6 } // 21:9-class ultrawide
+        return 5 // built-in Mac displays and conventional 16:9 / 16:10 screens
+    }
+
     /// How wide should the TilesPanel be, for comfortable viewing?
     /// * a comfortable field-of-view is 50-60 degrees
     /// * people sit at various distances from the screen. We can't know how far they sit

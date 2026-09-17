@@ -11,9 +11,9 @@ final class TileGridLayoutTests: XCTestCase {
     private let tileHeight = CGFloat(100)
 
     private func layout(_ widths: [CGFloat], widthMax: CGFloat, tileHeight: CGFloat? = nil,
-                        isLeftToRight: Bool = true) -> TileGridLayout.Result {
+                        isLeftToRight: Bool = true, maxItemsPerRow: Int? = nil) -> TileGridLayout.Result {
         TileGridLayout.compute(TileGridLayout.Input(widths: widths, tileHeight: tileHeight ?? self.tileHeight,
-            widthMax: widthMax, padding: padding, isLeftToRight: isLeftToRight))
+            widthMax: widthMax, padding: padding, isLeftToRight: isLeftToRight, maxItemsPerRow: maxItemsPerRow))
     }
 
     // MARK: - A. One row
@@ -103,6 +103,11 @@ final class TileGridLayoutTests: XCTestCase {
     func testWiderTilesFitFewerPerRow() {
         XCTAssertEqual(layout([20, 20, 20, 20], widthMax: 120).rows, [[0, 1, 2, 3]])
         XCTAssertEqual(layout([45, 45, 45, 45], widthMax: 120).rows, [[0, 1], [2, 3]])
+    }
+
+    func testMaximumItemsPerRowWrapsEvenWhenMoreTilesFit() {
+        let widths = Array(repeating: CGFloat(20), count: 9)
+        XCTAssertEqual(layout(widths, widthMax: 200, maxItemsPerRow: 4).rows, [[0, 1, 2, 3], [4, 5, 6, 7], [8]])
     }
 
     // MARK: - E. Centering
