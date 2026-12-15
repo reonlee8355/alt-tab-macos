@@ -9,6 +9,32 @@ class AppearanceTestable {
         return 5 // built-in Mac displays and conventional 16:9 / 16:10 screens
     }
 
+    /// Row counts the dense grid may use. The count is fractional on purpose: the tile height is one `rows`-th of the
+    /// panel, and a bisection over this range picks the largest tiles whose grid still fits without scrolling.
+    static let denseRowsRange: ClosedRange<CGFloat> = 3...9
+
+    struct DenseGridMetrics: Equatable {
+        var windowPadding: CGFloat
+        var edgeInsets: CGFloat
+        var cellGap: CGFloat
+        var iconSize: CGFloat
+        var fontHeight: CGFloat
+    }
+
+    /// Mission Control-like spacing: thin margins and gaps, with the title row shrinking as rows are added
+    /// so the thumbnails keep most of the tile.
+    static func denseGridMetrics(_ rows: CGFloat) -> DenseGridMetrics {
+        let compact = rows >= 6
+        return DenseGridMetrics(windowPadding: 10, edgeInsets: compact ? 3 : 5, cellGap: compact ? 4 : 6,
+            iconSize: compact ? 14 : 18, fontHeight: compact ? 10 : 12)
+    }
+
+    /// Where the screen's wallpaper goes inside a panel that covers `visibleFrame`, so it lines up with the real desktop.
+    static func wallpaperFrame(screenFrame: CGRect, visibleFrame: CGRect) -> CGRect {
+        CGRect(x: screenFrame.minX - visibleFrame.minX, y: screenFrame.minY - visibleFrame.minY,
+            width: screenFrame.width, height: screenFrame.height)
+    }
+
     /// How wide should the TilesPanel be, for comfortable viewing?
     /// * a comfortable field-of-view is 50-60 degrees
     /// * people sit at various distances from the screen. We can't know how far they sit

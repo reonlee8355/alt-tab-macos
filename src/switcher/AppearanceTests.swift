@@ -12,6 +12,53 @@ final class AppearanceTests: XCTestCase {
         XCTAssertEqual(AppearanceTestable.expandedThumbnailColumns(32.0 / 9.0), 7)
     }
 
+    func testDenseRowsRangeIsFractionalFriendlyAndOrdered() {
+        XCTAssertLessThan(AppearanceTestable.denseRowsRange.lowerBound, AppearanceTestable.denseRowsRange.upperBound)
+        XCTAssertGreaterThanOrEqual(AppearanceTestable.denseRowsRange.upperBound, 8)
+    }
+
+    func testDenseGridMetricsShrinkTheTitleRowWhenRowsAreAdded() {
+        let roomy = AppearanceTestable.denseGridMetrics(4)
+        let compact = AppearanceTestable.denseGridMetrics(7)
+        XCTAssertLessThan(compact.fontHeight, roomy.fontHeight)
+        XCTAssertLessThan(compact.iconSize, roomy.iconSize)
+        XCTAssertLessThanOrEqual(compact.cellGap, roomy.cellGap)
+        XCTAssertEqual(compact.windowPadding, roomy.windowPadding)
+    }
+
+    func testFewestRowsThatFitConvergesOnTheLargestFittingTiles() {
+        // a grid whose height is 1000 / rows fits in 220 from 4.55 rows on
+        var lastMeasured = CGFloat(0)
+        let rows = TileGridLayout.fewestRowsThatFit(lower: 3, upper: 9, heightMax: 220, steps: 8) { rows in
+            lastMeasured = rows
+            return 1000 / rows
+        }
+        XCTAssertEqual(rows, 1000 / 220, accuracy: 0.05)
+        XCTAssertGreaterThanOrEqual(rows, 1000 / 220)
+        XCTAssertEqual(lastMeasured, rows, "the size that is left applied must be the returned one")
+    }
+
+    func testFewestRowsThatFitHandlesTheTwoEnds() {
+        XCTAssertEqual(TileGridLayout.fewestRowsThatFit(lower: 3, upper: 9, heightMax: 10_000) { _ in 1 }, 3)
+        var lastMeasured = CGFloat(0)
+        let none = TileGridLayout.fewestRowsThatFit(lower: 3, upper: 9, heightMax: 10) { rows in lastMeasured = rows; return 1000 }
+        XCTAssertEqual(none, 9)
+        XCTAssertEqual(lastMeasured, 9)
+    }
+
+    func testWallpaperFrameLinesUpWithTheRealDesktop() {
+        // 2560x1440 screen with a 30pt menu bar on top: the panel covers the visible area only
+        let screen = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let visible = CGRect(x: 0, y: 0, width: 2560, height: 1410)
+        XCTAssertEqual(AppearanceTestable.wallpaperFrame(screenFrame: screen, visibleFrame: visible), CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        // a Dock on the left and on the bottom pushes the visible area up and right
+        let withDock = CGRect(x: 80, y: 70, width: 2480, height: 1340)
+        XCTAssertEqual(AppearanceTestable.wallpaperFrame(screenFrame: screen, visibleFrame: withDock), CGRect(x: -80, y: -70, width: 2560, height: 1440))
+        // a second display placed to the right
+        let second = CGRect(x: 2560, y: 0, width: 1920, height: 1080)
+        XCTAssertEqual(AppearanceTestable.wallpaperFrame(screenFrame: second, visibleFrame: second), CGRect(x: 0, y: 0, width: 1920, height: 1080))
+    }
+
     // TODO add 6, 7, 8 rowsCount and reuse vertical screens data from bellow
     func testGoodValuesForThumbnailsWidthMinMax() throws {
         var actual: (CGFloat, CGFloat)

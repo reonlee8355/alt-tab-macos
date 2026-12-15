@@ -454,7 +454,7 @@ class TilesView {
 
     static func updateItemsAndLayout(_ preservedScrollOrigin: CGPoint?) {
         var widthMax = TilesPanel.maxThumbnailsWidth().rounded()
-        if Preferences.effectiveAppearanceSize(SwitcherSession.activeShortcutIndex) == .auto {
+        if Preferences.effectiveAppearanceSize(SwitcherSession.activeShortcutIndex) == .auto || Appearance.denseGridActive {
             resolveAutoSize(widthMax)
             Self.updateCachedSizes()
             widthMax = TilesPanel.maxThumbnailsWidth().rounded()
@@ -498,6 +498,15 @@ class TilesView {
     private static func resolveAutoSize(_ widthMax: CGFloat) {
         let searchReservedHeight: CGFloat = searchMode == .off ? 0 : searchBarHeight() + 10
         let heightMax = max(0, TilesPanel.maxThumbnailsHeight() - searchReservedHeight)
+        if Appearance.denseGridActive {
+            let range = AppearanceTestable.denseRowsRange
+            _ = TileGridLayout.fewestRowsThatFit(lower: range.lowerBound, upper: range.upperBound, heightMax: heightMax) { rows in
+                Appearance.applyDenseRows(rows)
+                Self.updateCachedSizes()
+                return dryRunLayoutTileViews(widthMax)
+            }
+            return
+        }
         _ = TileGridLayout.firstSizeThatFits([AppearanceSizePreference.large, .medium, .small], heightMax: heightMax) { size in
             Appearance.applySize(size)
             Self.updateCachedSizes()
@@ -580,6 +589,12 @@ class TilesView {
         let minWidth = min(widthMax, 320)
         TilesView.thumbnailsWidth = max(min(maxX, widthMax), searchMode == .off ? (maxX == 0 ? minWidth : 0) : minWidth)
         TilesView.thumbnailsHeight = min(maxY, heightMax)
+        let fillsScreen = Appearance.denseGridActive && maxX > 0
+        if fillsScreen {
+            // The dense grid fills the whole visible area of the screen in use, with the tiles centered in it.
+            TilesView.thumbnailsWidth = widthMax
+            TilesView.thumbnailsHeight = heightMax
+        }
         let appIconsBottomViewportPadding = appIconsBottomViewportPadding(maxY, heightMax, labelHeight)
         let frameWidth = TilesView.thumbnailsWidth + Appearance.windowPadding * 2
         var frameHeight = TilesView.thumbnailsHeight + Appearance.windowPadding * 2 + searchReservedHeight
@@ -595,7 +610,13 @@ class TilesView {
         if host !== contentView {
             host.frame = CGRect(origin: .zero, size: NSSize(width: frameWidth, height: frameHeight))
         }
-        let scrollHeight = max(0, min(maxY, heightMax) - appIconsBottomViewportPadding * 2)
+        if Appearance.denseGridActive && WallpaperBackgroundView.isEnabled {
+            wallpaperView = WallpaperBackgroundView.update(in: host, existing: wallpaperView, screen: NSScreen.preferred)
+        } else if let wallpaperView {
+            wallpaperView.removeFromSuperview()
+            self.wallpaperView = nil
+        }
+        let scrollHeight = max(0, TilesView.thumbnailsHeight - appIconsBottomViewportPadding * 2)
         scrollView.frame.size = NSSize(width: TilesView.thumbnailsWidth, height: scrollHeight)
         scrollView.frame.origin = CGPoint(x: originX, y: originY + appIconsBottomViewportPadding * 2)
         scrollView.contentView.frame.size = scrollView.frame.size
@@ -615,7 +636,18 @@ class TilesView {
             let croppedWidth = max(0, TilesView.thumbnailsWidth - maxX)
             scrollView.documentView!.subviews.forEach { $0.frame.origin.x -= croppedWidth }
         }
-        scrollView.documentView!.frame.size = NSSize(width: maxX, height: maxY)
+        var docMaxX = maxX
+        var docMaxY = maxY
+        if fillsScreen {
+            // Spread the rows over the screen height: equal gaps above, between and below, within reason.
+            let offsets = TileGridLayout.evenRowOffsets(rowCount: rows.count, slack: heightMax - maxY, maxGap: TileView.height(labelHeight) * 0.4)
+            for (rowIndex, row) in rows.enumerated() {
+                for view in row where offsets[rowIndex] > 0 { view.frame.origin.y += offsets[rowIndex] }
+            }
+            docMaxX = TilesView.thumbnailsWidth
+            docMaxY = max(maxY, heightMax)
+        }
+        scrollView.documentView!.frame.size = NSSize(width: docMaxX, height: docMaxY)
         let docSize = scrollView.documentView!.frame.size
         thumbnailOverView.frame = CGRect(origin: .zero, size: docSize)
         thumbnailUnderLayer.frame = CGRect(origin: .zero, size: docSize)
@@ -628,6 +660,8 @@ class TilesView {
             noWindowLabel.frame.origin = CGPoint(x: labelX, y: labelY)
         }
     }
+
+    private static var wallpaperView: WallpaperBackgroundView?
 
     private static var cachedSearchBarHeight: CGFloat?
 
@@ -645,6 +679,10 @@ class TilesView {
     }
 
     static func centerRows(_ maxX: CGFloat) {
+        if Appearance.denseGridActive && App.shared.userInterfaceLayoutDirection == .leftToRight {
+            spreadRows(maxX)
+            return
+        }
         let offsets = TileGridLayout.centeringOffsets(rowWidths: rows.map { $0.map { $0.frame.size.width } },
             padding: Appearance.interCellPadding, within: maxX)
         let sign: CGFloat = App.shared.userInterfaceLayoutDirection == .leftToRight ? 1 : -1
@@ -652,6 +690,23 @@ class TilesView {
             guard SwitcherSession.isActive else { return }
             guard offsets[rowIndex] > 0 else { continue }
             for view in row { view.frame.origin.x += sign * offsets[rowIndex] }
+        }
+    }
+
+    /// Dense grid: full rows are spread edge to edge so the grid covers the screen; the last row is centered.
+    private static func spreadRows(_ within: CGFloat) {
+        let padding = Appearance.interCellPadding
+        for (rowIndex, row) in rows.enumerated() {
+            guard SwitcherSession.isActive else { return }
+            let widths = row.map { $0.frame.size.width }
+            let offsets: [CGFloat]
+            if rowIndex == rows.count - 1 {
+                let shift = TileGridLayout.centeringOffsets(rowWidths: [widths], padding: padding, within: within)[0]
+                offsets = widths.map { _ in shift }
+            } else {
+                offsets = TileGridLayout.evenSpreadOffsets(widths: widths, padding: padding, within: within)
+            }
+            for (view, offset) in zip(row, offsets) where offset > 0 { view.frame.origin.x += offset }
         }
     }
 

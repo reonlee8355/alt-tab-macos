@@ -99,7 +99,7 @@ class TileView: FlippedView {
     }
 
     func updateDockLabelIcon(_ dockLabel: String?) {
-        assignIfDifferent(&dockLabelIcon.isHidden, dockLabel == nil || Appearance.iconSize == 0)
+        assignIfDifferent(&dockLabelIcon.isHidden, dockLabel == nil || Appearance.iconSize == 0 || Appearance.denseHidesTitles)
         if !dockLabelIcon.isHidden, let dockLabel {
             dockLabelIcon.setText(dockLabel)
             dockLabelIcon.setAccessibilityLabel(getAccessibilityTextForBadge(dockLabel))
@@ -200,9 +200,11 @@ class TileView: FlippedView {
     func applyCurrentStyle() {
         let style = Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex)
         thumbnail.isHidden = Appearance.hideThumbnails
-        statusIcons.isHidden = style == .appIcons
+        let hidesHeader = Appearance.denseHidesTitles
+        statusIcons.isHidden = style == .appIcons || hidesHeader
         label.alignment = style == .appIcons ? .center : .natural
-        label.isHidden = style == .appIcons
+        label.isHidden = style == .appIcons || hidesHeader
+        appIcon.isHidden = hidesHeader
     }
 
     private func updateAppIconsLabel(isFocused: Bool, isHovered: Bool) {
@@ -540,7 +542,7 @@ class TileView: FlippedView {
         assignIfDifferent(&appIcon.frame.origin, NSPoint(x: edgeInsets, y: edgeInsets))
         if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) != .appIcons {
             let hWidth = frame.width - edgeInsets * 2
-            let hHeight = max(appIcon.frame.height, TilesView.layoutCache.labelHeight)
+            let hHeight = TileView.headerHeight(appIcon.frame.height, TilesView.layoutCache.labelHeight)
             if App.shared.userInterfaceLayoutDirection == .rightToLeft {
                 assignIfDifferent(&appIcon.frame.origin.x, edgeInsets + hWidth - appIcon.frame.width)
             }
@@ -556,8 +558,8 @@ class TileView: FlippedView {
             assignIfDifferent(&label.frame.origin.y, edgeInsets + ((hHeight - TilesView.layoutCache.labelHeight) / 2).rounded())
         }
         if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) == .thumbnails {
-            let hHeight = max(appIcon.frame.height, TilesView.layoutCache.labelHeight)
-            assignIfDifferent(&thumbnail.frame.origin, NSPoint(x: edgeInsets, y: edgeInsets + hHeight + Appearance.intraCellPadding))
+            let hHeight = TileView.headerHeight(appIcon.frame.height, TilesView.layoutCache.labelHeight)
+            assignIfDifferent(&thumbnail.frame.origin, NSPoint(x: edgeInsets, y: edgeInsets + hHeight + TileView.headerGap()))
             thumbnail.centerInSuperlayer(x: true)
         }
         updateWindowlessAppIndicatorPosition()
@@ -707,8 +709,8 @@ class TileView: FlippedView {
         let imageHeight = imageSize.height
         let thumbnailHeightMax = TileView.maxThumbnailHeight()
             - Appearance.edgeInsetsSize * 2
-            - Appearance.intraCellPadding
-            - Appearance.iconSize
+            - TileView.headerGap()
+            - (Appearance.denseHidesTitles ? 0 : Appearance.iconSize)
         let thumbnailWidthMax = TileView.maxThumbnailWidth()
             - Appearance.edgeInsetsSize * 2
         // don't stretch very small windows; keep them 1:1 in the switcher
@@ -749,6 +751,15 @@ class TileView: FlippedView {
             }
         }
         return NSSize(width: Appearance.iconSize, height: Appearance.iconSize)
+    }
+
+    /// Height of the icon + title row above the thumbnail. Zero when the dense grid hides it.
+    static func headerHeight(_ iconHeight: CGFloat, _ labelHeight: CGFloat) -> CGFloat {
+        Appearance.denseHidesTitles ? 0 : max(iconHeight, labelHeight)
+    }
+
+    static func headerGap() -> CGFloat {
+        Appearance.denseHidesTitles ? 0 : Appearance.intraCellPadding
     }
 
     static func height(_ labelHeight: CGFloat) -> CGFloat {

@@ -84,6 +84,25 @@ enum TileGridLayout {
         }
     }
 
+    /// Per-row downward shifts that spread the rows over the room left in a panel taller than its grid: the room is
+    /// split into equal gaps above, between and below the rows. A gap is never grown by more than `maxGap`; whatever
+    /// room that leaves is shared evenly above and below, so a short grid stays compact and centered.
+    static func evenRowOffsets(rowCount: Int, slack: CGFloat, maxGap: CGFloat) -> [CGFloat] {
+        guard rowCount > 0, slack > 0 else { return Array(repeating: 0, count: max(0, rowCount)) }
+        let gap = min(slack / CGFloat(rowCount + 1), max(0, maxGap))
+        let top = (slack - gap * CGFloat(rowCount - 1)) / 2
+        return (0..<rowCount).map { (top + gap * CGFloat($0)).rounded() }
+    }
+
+    /// Per-tile shifts that spread one row edge to edge: the room left in the row is split into equal gaps
+    /// before, between and after the tiles. A row that is already full is not moved.
+    static func evenSpreadOffsets(widths: [CGFloat], padding: CGFloat, within: CGFloat) -> [CGFloat] {
+        guard !widths.isEmpty else { return [] }
+        let rowWidth = padding + widths.reduce(CGFloat(0)) { $0 + $1 + padding }
+        let slack = max(0, within - rowWidth)
+        return widths.indices.map { (slack * CGFloat($0 + 1) / CGFloat(widths.count + 1)).rounded() }
+    }
+
     /// The auto size: the first candidate whose grid fits in `heightMax`, and the last candidate when none
     /// do. `measure` is called once for every candidate up to and including the chosen one, in order — the
     /// production caller applies the size to `Appearance` inside it before laying the grid out, so the
@@ -93,6 +112,24 @@ enum TileGridLayout {
             if measure(candidate) <= heightMax || position == candidates.count - 1 { return candidate }
         }
         return nil
+    }
+
+    /// Dense grid sizing: the smallest row count in `lower...upper` (so the largest tiles) whose grid fits in
+    /// `heightMax`, found by bisection, so the grid fills the height instead of jumping between whole row counts.
+    /// `upper` is returned when nothing fits. `measure` is always called last with the returned value, so a caller
+    /// that applies the size inside it is left on the result, like `firstSizeThatFits`.
+    static func fewestRowsThatFit(lower: CGFloat, upper: CGFloat, heightMax: CGFloat, steps: Int = 5,
+                                  measure: (CGFloat) -> CGFloat) -> CGFloat {
+        if measure(lower) <= heightMax { return lower }
+        guard measure(upper) <= heightMax else { return upper }
+        var low = lower
+        var high = upper
+        for _ in 0..<steps {
+            let middle = (low + high) / 2
+            if measure(middle) <= heightMax { high = middle } else { low = middle }
+        }
+        _ = measure(high)
+        return high
     }
 
     private static func needsNewRow(_ projectedX: CGFloat, _ input: Input) -> Bool {

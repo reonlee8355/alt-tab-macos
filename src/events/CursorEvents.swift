@@ -115,6 +115,11 @@ class CursorEvents {
             target.mouseUpCallback()
             return nil
         }
+        // The dense grid covers the whole screen, so "outside the panel" no longer exists: a click that starts and
+        // ends on empty space closes the switcher instead, like in Mission Control.
+        if Appearance.denseGridActive && downTarget == nil && findButtonUnderPointer() == nil && findTileViewUnderPointer() == nil {
+            App.hideUi()
+        }
         return nil
     }
 
@@ -130,13 +135,20 @@ class CursorEvents {
 
     /// must stay symmetric with `handleOtherMouseUp`: we always swallow the up (it's our close-window click),
     /// so letting the down through would leave WindowServer thinking the button is still held
+    /// The dense grid is opened and closed by a mouse button bound in another tool (e.g. BetterTouchTool running
+    /// `AltTab --toggle=0`). That tool only hears the button again if we let it through while the switcher is up.
+    /// The middle button (number 2) stays ours: it closes the window under the pointer.
+    private static func passesThroughToOtherTools(_ cgEvent: CGEvent) -> Bool {
+        Appearance.denseGridActive && cgEvent.getIntegerValueField(.mouseEventButtonNumber) != 2
+    }
+
     private static func handleOtherMouseDown(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
+        if ContextMenuEvents.isMenuOpen || passesThroughToOtherTools(cgEvent) { return Unmanaged.passUnretained(cgEvent) }
         return nil
     }
 
     private static func handleOtherMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
+        if ContextMenuEvents.isMenuOpen || passesThroughToOtherTools(cgEvent) { return Unmanaged.passUnretained(cgEvent) }
         if isPointerInsideUi(),
            cgEvent.getIntegerValueField(.mouseEventButtonNumber) == 2,
            let target = findTileViewUnderPointer(),

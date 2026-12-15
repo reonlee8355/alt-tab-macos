@@ -32,7 +32,7 @@ class TilesPanel: NSPanel {
     }
 
     func updateAppearance() {
-        hasShadow = Appearance.enablePanelShadow
+        hasShadow = Appearance.enablePanelShadow && TilesView.currentEffectViewKind != .wallpaperBackdrop
         appearance = NSAppearance(named: Appearance.currentTheme == .dark ? .vibrantDark : .vibrantLight)
     }
 

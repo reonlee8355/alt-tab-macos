@@ -20,8 +20,17 @@ class Appearance {
     // size: constants
     static var maxHeightOnScreen = CGFloat(0.95)
     static let expandedThumbnailsCoverage = CGFloat(0.99)
-    static let interCellPadding = CGFloat(1)
+    static var interCellPadding = CGFloat(1)
     static let intraCellPadding = CGFloat(5)
+
+    // Mission Control-like dense grid, part of the expanded thumbnails grid. Turn it off with:
+    // defaults write com.lwouis.alt-tab-macos yunoDenseGrid -bool false
+    static var usesDenseGrid: Bool { UserDefaults.standard.object(forKey: "yunoDenseGrid") as? Bool ?? true }
+    static var denseGridActive = false
+    // The dense grid hides the app icon and title row by default, like Mission Control. Bring them back with:
+    // defaults write com.lwouis.alt-tab-macos yunoDenseHideTitles -bool false
+    static var denseHidesTitles: Bool { denseGridActive && (UserDefaults.standard.object(forKey: "yunoDenseHideTitles") as? Bool ?? true) }
+    static var denseRowsCount = CGFloat(4)
     static let appIconLabelSpacing = CGFloat(2)
 
     // theme
@@ -53,15 +62,21 @@ class Appearance {
 
     private static func updateSize() {
         let isHorizontalScreen = NSScreen.preferred.isHorizontal()
-        let usesExpandedThumbnailGrid = currentStyle == .thumbnails &&
-            isHorizontalScreen &&
-            (currentSize == .large || currentSize == .auto)
+        // `.auto` is a Pro-only size and gets downgraded to `.medium`, so the dense grid takes over every size
+        // but `.small`: it picks its own row count to fit the windows instead of relying on the size setting.
+        let isHorizontalThumbnails = currentStyle == .thumbnails && isHorizontalScreen
         let visibleFrame = NSScreen.preferred.visibleFrame
+        denseGridActive = isHorizontalThumbnails && usesDenseGrid && currentSize != .small
+        let usesExpandedThumbnailGrid = isHorizontalThumbnails &&
+            (currentSize == .large || currentSize == .auto || denseGridActive)
+        // The dense grid covers the whole visible area of the screen in use, like Mission Control.
+        let coverage = denseGridActive ? CGFloat(1) : expandedThumbnailsCoverage
         maxWidthOnScreen = usesExpandedThumbnailGrid
-            ? expandedThumbnailsCoverage
+            ? coverage
             : AppearanceTestable.comfortableWidth(NSScreen.preferred.physicalSize().map { $0.width })
-        maxHeightOnScreen = usesExpandedThumbnailGrid ? expandedThumbnailsCoverage : 0.95
-        maxTilesPerRow = usesExpandedThumbnailGrid
+        maxHeightOnScreen = usesExpandedThumbnailGrid ? coverage : 0.95
+        // The dense grid has no column cap: tiles flow until the row is full, like Mission Control.
+        maxTilesPerRow = usesExpandedThumbnailGrid && !denseGridActive
             ? AppearanceTestable.expandedThumbnailColumns(visibleFrame.width / visibleFrame.height)
             : nil
         let sizeToApply: AppearanceSizePreference = currentSize == .auto ? .large : currentSize
@@ -75,6 +90,12 @@ class Appearance {
         resolvedSize = size
         applyConcreteSize(size, isHorizontalScreen)
         updateFont()
+    }
+
+    /// Dense grid: the tile height is one `rows`-th of the panel, so more rows means smaller, more numerous tiles.
+    static func applyDenseRows(_ rows: CGFloat) {
+        denseRowsCount = rows
+        applySize(.large)
     }
 
     private static func applyConcreteSize(_ size: AppearanceSizePreference, _ isHorizontalScreen: Bool) {
@@ -126,6 +147,18 @@ class Appearance {
                 rowsCount = isHorizontalScreen ? 3 : 6
                 iconSize = 28
                 fontHeight = 16
+        }
+        interCellPadding = 1
+        if denseGridActive {
+            let metrics = AppearanceTestable.denseGridMetrics(denseRowsCount)
+            rowsCount = denseRowsCount
+            windowPadding = metrics.windowPadding
+            windowCornerRadius = 18
+            cellCornerRadius = 8
+            edgeInsetsSize = metrics.edgeInsets
+            interCellPadding = metrics.cellGap
+            iconSize = metrics.iconSize
+            fontHeight = metrics.fontHeight
         }
         let visibleFrame = NSScreen.preferred.visibleFrame
         let tilesPanelRatio = (visibleFrame.width * maxWidthOnScreen) / (visibleFrame.height * maxHeightOnScreen)

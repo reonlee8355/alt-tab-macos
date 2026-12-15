@@ -77,9 +77,34 @@ enum EffectViewKind {
     case frosted
     case liquidGlassRegular
     case liquidGlassClear
+    /// The dense grid's own backdrop: no glass, so no frame line or blur, just the wallpaper laid in by `TilesView`.
+    case wallpaperBackdrop
+}
+
+/// A bare view with square corners. The glass views draw a rim light along their edge; a screen-wide panel
+/// doesn't want one.
+final class WallpaperBackdropView: NSView, EffectView {
+    var hostView: NSView { self }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer!.backgroundColor = NSColor.black.cgColor
+        layer!.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func updateAppearance() {
+        layer?.cornerRadius = 0
+    }
 }
 
 func requiredEffectViewKind() -> EffectViewKind {
+    if Appearance.denseGridActive && WallpaperBackgroundView.isEnabled && WallpaperBackgroundView.canProvideWallpaper(for: NSScreen.preferred) {
+        return .wallpaperBackdrop
+    }
     if #available(macOS 26.0, *) {
         if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) == .appIcons,
            LiquidGlass.canUsePrivateLook {
@@ -110,6 +135,8 @@ private func makeGlassEffectView(clear: Bool) -> NSGlassEffectView {
 func makeEffectView(for kind: EffectViewKind) -> EffectView {
     if #available(macOS 26.0, *) {
         switch kind {
+            case .wallpaperBackdrop:
+                return WallpaperBackdropView(frame: .zero)
             case .liquidGlassClear:
                 return makeGlassEffectView(clear: true)
             case .liquidGlassRegular:
@@ -124,5 +151,82 @@ func makeEffectView(for kind: EffectViewKind) -> EffectView {
                 break
         }
     }
+    if kind == .wallpaperBackdrop { return WallpaperBackdropView(frame: .zero) }
     return FrostedGlassEffectView()
+}
+
+/// Mission Control-like backdrop for the dense grid: the screen's own wallpaper, dimmed, laid over whatever
+/// the panel's glass would blur. Switch it off with:
+/// defaults write com.lwouis.alt-tab-macos yunoDenseWallpaper -bool false
+/// and change the darkness (0...1, default 0.3) with:
+/// defaults write com.lwouis.alt-tab-macos yunoDenseWallpaperDim -float 0.3
+final class WallpaperBackgroundView: NSView {
+    private static var cache: (key: String, image: CGImage)?
+    private let dimLayer = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer!.masksToBounds = true
+        layer!.contentsGravity = .resizeAspectFill
+        dimLayer.backgroundColor = NSColor.black.cgColor
+        layer!.addSublayer(dimLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        dimLayer.frame = bounds
+    }
+
+    static var isEnabled: Bool { UserDefaults.standard.object(forKey: "yunoDenseWallpaper") as? Bool ?? true }
+
+    static var dimAmount: CGFloat {
+        CGFloat(max(0, min(1, UserDefaults.standard.object(forKey: "yunoDenseWallpaperDim") as? Double ?? 0.3)))
+    }
+
+    /// Puts the wallpaper of `screen` behind everything in `host`, aligned with the real desktop. Does nothing (and
+    /// removes any previous one) when the wallpaper can't be read, e.g. a folder of rotating pictures.
+    static func update(in host: NSView, existing: WallpaperBackgroundView?, screen: NSScreen) -> WallpaperBackgroundView? {
+        guard let image = wallpaperImage(for: screen) else {
+            existing?.removeFromSuperview()
+            return nil
+        }
+        let view = existing ?? WallpaperBackgroundView(frame: .zero)
+        if view.superview !== host {
+            host.addSubview(view, positioned: .below, relativeTo: nil)
+        }
+        view.frame = AppearanceTestable.wallpaperFrame(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        view.layer!.contents = image
+        view.dimLayer.opacity = Float(dimAmount)
+        view.needsLayout = true
+        return view
+    }
+
+    /// Cheap check used to pick the backdrop kind: there is a single picture to show for this screen.
+    static func canProvideWallpaper(for screen: NSScreen) -> Bool {
+        guard let url = NSWorkspace.shared.desktopImageURL(for: screen) else { return false }
+        return !url.hasDirectoryPath && FileManager.default.isReadableFile(atPath: url.path)
+    }
+
+    private static func wallpaperImage(for screen: NSScreen) -> CGImage? {
+        guard let url = NSWorkspace.shared.desktopImageURL(for: screen),
+              !url.hasDirectoryPath,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let maxPixels = Int(max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor)
+        let key = "\(url.path)@\(maxPixels)"
+        if let cached = cache, cached.key == key { return cached.image }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        cache = (key, image)
+        return image
+    }
 }

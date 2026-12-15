@@ -168,4 +168,33 @@ final class TileGridLayoutTests: XCTestCase {
         XCTAssertEqual(measured, ["large", "medium", "small"])
         XCTAssertEqual(picked, measured.last)
     }
+
+    func testEvenSpreadOffsetsSplitTheRoomIntoEqualGaps() {
+        // three 100pt tiles with 6pt padding take 324pt; in 424pt that leaves 100pt, i.e. 25pt before, between and after
+        let offsets = TileGridLayout.evenSpreadOffsets(widths: [100, 100, 100], padding: 6, within: 424)
+        XCTAssertEqual(offsets, [25, 50, 75])
+    }
+
+    func testEvenSpreadOffsetsLeaveAFullRowAlone() {
+        XCTAssertEqual(TileGridLayout.evenSpreadOffsets(widths: [100, 100], padding: 6, within: 212), [0, 0])
+        XCTAssertEqual(TileGridLayout.evenSpreadOffsets(widths: [100, 100], padding: 6, within: 100), [0, 0])
+        XCTAssertEqual(TileGridLayout.evenSpreadOffsets(widths: [], padding: 6, within: 100), [])
+    }
+
+    func testEvenRowOffsetsSplitTheRoomIntoEqualGaps() {
+        // 3 rows and 400pt of room: 100pt above, between and below
+        XCTAssertEqual(TileGridLayout.evenRowOffsets(rowCount: 3, slack: 400, maxGap: 1000), [100, 200, 300])
+        XCTAssertEqual(TileGridLayout.evenRowOffsets(rowCount: 1, slack: 200, maxGap: 1000), [100])
+    }
+
+    func testEvenRowOffsetsCapTheGapAndCenterTheRest() {
+        // the gap is capped at 40, so the 3 rows keep 40pt between them and share the remaining 320pt: 160pt on top
+        XCTAssertEqual(TileGridLayout.evenRowOffsets(rowCount: 3, slack: 400, maxGap: 40), [160, 200, 240])
+    }
+
+    func testEvenRowOffsetsWithNoRoomDoNothing() {
+        XCTAssertEqual(TileGridLayout.evenRowOffsets(rowCount: 3, slack: 0, maxGap: 40), [0, 0, 0])
+        XCTAssertEqual(TileGridLayout.evenRowOffsets(rowCount: 3, slack: -20, maxGap: 40), [0, 0, 0])
+        XCTAssertEqual(TileGridLayout.evenRowOffsets(rowCount: 0, slack: 100, maxGap: 40), [])
+    }
 }

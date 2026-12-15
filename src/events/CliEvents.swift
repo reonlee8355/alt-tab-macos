@@ -132,6 +132,16 @@ class CliServer {
             App.showUi(shortcutIndex)
             return noOutput
         }
+        // One command for a single mouse button: open the switcher, or close it when it is already open.
+        if rawValue.hasPrefix("--toggle="),
+           let shortcutIndex = Int(rawValue.dropFirst("--toggle=".count)), (0..<Preferences.shortcutCount).contains(shortcutIndex) {
+            if SwitcherSession.isActive {
+                App.hideUi()
+            } else {
+                App.showUi(shortcutIndex)
+            }
+            return noOutput
+        }
         // The counterpart to `--show=`, for the QA harness. `--show=` opens the switcher WITHOUT making
         // AltTab the active app (no modifier is held, nothing activates us), and in that state Esc can
         // only arrive through the global cghid tap — the local monitor never sees it, because local
@@ -434,7 +444,7 @@ class CliClient {
     static func detectCommand() -> String? {
         let args = CommandLine.arguments
         if args.count == 2 && !args[1].starts(with: "--logs=") {
-            if args[1] == "--list" || args[1] == "--detailed-list" || args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1] == "--hide" || args[1].hasPrefix("--qa-mark=") || args[1].hasPrefix("--focus=") || args[1].hasPrefix("--focusUsingLastFocusOrder=") || args[1].hasPrefix("--show=") {
+            if args[1] == "--list" || args[1] == "--detailed-list" || args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1] == "--hide" || args[1].hasPrefix("--qa-mark=") || args[1].hasPrefix("--focus=") || args[1].hasPrefix("--focusUsingLastFocusOrder=") || args[1].hasPrefix("--show=") || args[1].hasPrefix("--toggle=") {
                 return args[1]
             }
         }
