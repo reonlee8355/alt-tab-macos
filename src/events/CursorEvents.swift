@@ -129,8 +129,14 @@ class CursorEvents {
     }
 
     private static func handleRightMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if ContextMenuEvents.isMenuOpen || isPointerInsideUi() { return Unmanaged.passUnretained(cgEvent) }
-        return nil
+        if ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
+        guard isPointerInsideUi() else { return nil }
+        // Own fork: a right click on a tile of the dense grid opens the "pin to a slot" menu.
+        if Appearance.denseGridActive, !isPointerInsideSearchField(), let window = findTileViewUnderPointer()?.window_, !window.isWindowlessApp {
+            PinMenu.show(for: window)
+            return nil
+        }
+        return Unmanaged.passUnretained(cgEvent)
     }
 
     /// must stay symmetric with `handleOtherMouseUp`: we always swallow the up (it's our close-window click),
@@ -217,4 +223,139 @@ class CursorEvents {
         let deltaY = location.y - deadZoneInitialPosition.y
         if hypot(deltaX, deltaY) > 25 { isAllowedToMouseHover = true }
     }
+}
+
+/// Own fork: the menu behind a right click on a tile. Pins the window (by its top-left corner) or its whole app to a numbered
+/// slot, or removes the pin. Slot 1 is the top-left tile. Choosing a slot that is already used moves that rule down.
+final class PinMenu: NSObject {
+    private static var current: PinMenu?
+    private let window: Window
+
+    private init(_ window: Window) { self.window = window }
+
+    /// Opened on the next turn of the run loop: the right-click arrives inside an event-tap callback, which must not sit in a
+    /// menu's tracking loop.
+    static func show(for window: Window) {
+        let menu = PinMenu(window)
+        current = menu
+        DispatchQueue.main.async { menu.popUp() }
+    }
+
+    private func popUp() {
+        guard let view = TilesPanel.shared.contentView else { PinMenu.current = nil; return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let current = PinStore.slot(of: window)
+        let header = NSMenuItem(title: (window.application.localizedName ?? "") + (current.map { "  —  固定中: \($0)番" } ?? ""), action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
+        menu.addItem(submenuItem("この窓を固定（位置で判定）", appWide: false))
+        menu.addItem(submenuItem("このアプリを固定（全部の窓）", appWide: true))
+        if let urlItem = urlSubmenuItem() { menu.addItem(urlItem) }
+        menu.addItem(.separator())
+        if current != nil {
+            let unpin = NSMenuItem(title: "固定を解除", action: #selector(unpinWindow), keyEquivalent: "")
+            unpin.target = self
+            menu.addItem(unpin)
+        }
+        let prune = NSMenuItem(title: "窓が見つからない固定を整理（現在 \(PinStore.rules.count)件）", action: #selector(pruneStale), keyEquivalent: "")
+        prune.target = self
+        menu.addItem(prune)
+        let point = view.convert(TilesPanel.shared.mouseLocationOutsideOfEventStream, from: nil)
+        menu.popUp(positioning: nil, at: point, in: view)
+        // Keep `self` alive while the menu runs; the actions have fired by the time popUp returns.
+        PinMenu.current = nil
+    }
+
+    private func submenuItem(_ title: String, appWide: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let count = PinStore.rules.count
+        let slots = min(9, max(1, PinStore.slot(of: window) == nil ? count + 1 : count))
+        for slot in 1...slots {
+            // one selector per kind: no value has to survive a round trip through the menu item
+            let slotItem = NSMenuItem(title: "\(slot)番", action: appWide ? #selector(pickApp(_:)) : #selector(pickWindow(_:)), keyEquivalent: "")
+            slotItem.target = self
+            slotItem.tag = slot
+            sub.addItem(slotItem)
+        }
+        item.submenu = sub
+        return item
+    }
+
+    /// Chrome windows only: pin by a website the window has open in any tab. Lists the sites (host plus up to three path
+    /// segments, so two Gmail accounts differ) of this window, then the slot.
+    private func urlSubmenuItem() -> NSMenuItem? {
+        guard window.application.bundleIdentifier == ChromeTabIndex.bundleId else { return nil }
+        let item = NSMenuItem(title: "このChrome窓をURLで固定", action: nil, keyEquivalent: "")
+        let sites = NSMenu()
+        guard let urls = ChromeTabIndex.urls(of: window, in: ChromeTabIndex.snapshot) else {
+            let none = NSMenuItem(title: ChromeTabIndex.snapshot.isEmpty ? "タブの情報を取得中（もう一度右クリック）" : "この窓のタブを特定できません", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            sites.addItem(none)
+            ChromeTabIndex.refreshIfStale(maxAge: 0)
+            item.submenu = sites
+            return item
+        }
+        var seen = Set<String>()
+        let keys = urls.compactMap { BrowserSnapshot.siteKey($0) }.filter { seen.insert($0).inserted }.prefix(15)
+        let count = PinStore.rules.count
+        let slots = min(9, max(1, PinStore.slot(of: window) == nil ? count + 1 : count))
+        for key in keys {
+            let siteItem = NSMenuItem(title: key, action: nil, keyEquivalent: "")
+            let slotMenu = NSMenu()
+            for slot in 1...slots {
+                slotMenu.addItem(actionItem("\(slot)番") { [window] in
+                    let rule = PinRule(bundleId: ChromeTabIndex.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: key, urlContains: key)
+                    PinStore.place(rule: rule, for: window, slot: slot)
+                    App.refreshOpenUiImmediatelyAfterExternalEvent([])
+                })
+            }
+            siteItem.submenu = slotMenu
+            sites.addItem(siteItem)
+        }
+        if keys.isEmpty {
+            let none = NSMenuItem(title: "固定に使えるURLがありません", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            sites.addItem(none)
+        }
+        item.submenu = sites
+        return item
+    }
+
+    private var actions = [PinMenuAction]()
+
+    private func actionItem(_ title: String, _ run: @escaping () -> Void) -> NSMenuItem {
+        let action = PinMenuAction(run)
+        actions.append(action)
+        let item = NSMenuItem(title: title, action: #selector(PinMenuAction.fire), keyEquivalent: "")
+        item.target = action
+        return item
+    }
+
+    @objc private func pickWindow(_ sender: NSMenuItem) { place(slot: sender.tag, appWide: false) }
+    @objc private func pickApp(_ sender: NSMenuItem) { place(slot: sender.tag, appWide: true) }
+
+    private func place(slot: Int, appWide: Bool) {
+        PinStore.place(window: window, slot: slot, appWide: appWide)
+        App.refreshOpenUiImmediatelyAfterExternalEvent([])
+    }
+
+    @objc private func pruneStale() {
+        PinStore.pruneUnmatched(Windows.list)
+        App.refreshOpenUiImmediatelyAfterExternalEvent([])
+    }
+
+    @objc private func unpinWindow() {
+        PinStore.unpin(window: window)
+        App.refreshOpenUiImmediatelyAfterExternalEvent([])
+    }
+}
+
+/// Runs a closure from a menu item (the menu keeps only a weak target, `PinMenu` keeps these alive while the menu is open).
+final class PinMenuAction: NSObject {
+    private let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+    @objc func fire() { run() }
 }

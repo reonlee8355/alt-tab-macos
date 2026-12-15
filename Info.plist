@@ -76,5 +76,7 @@
 	<string>$(DOMAIN)</string>
 	<key>ApiDomain</key>
 	<string>$(API_DOMAIN)</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>AltTab asks Google Chrome for the address of each tab so windows you pinned by website keep their place in the grid.</string>
 </dict>
 </plist>

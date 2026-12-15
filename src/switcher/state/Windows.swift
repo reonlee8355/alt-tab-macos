@@ -522,6 +522,18 @@ class Windows {
                 minimizedAtEnd: minimizedAtEnd,
                 sortType: sortType)
         }
+        if !searchActive && Appearance.usesDenseGrid { applyPinnedWindows() }
+    }
+
+    /// Own fork: lift the user's pinned windows to the front, in the order of their rules (see `PinStore`).
+    private static func applyPinnedWindows() {
+        let rules = PinStore.rules
+        guard !rules.isEmpty else { return }
+        let candidates = PinStore.candidates(for: list, rules: rules)
+        let order = PinResolver.pinnedFirst(candidates, rules: rules)
+        guard order != Array(list.indices) else { return }
+        let sorted = list
+        list = order.map { sorted[$0] }
     }
 
     private static func orderWindow(_ window: Window, _ query: String) -> OrderWindow {
@@ -885,5 +897,214 @@ struct WindowFilters {
             spacesToShow: Preferences.spacesToShow[i],
             screensToShow: Preferences.screensToShow[i],
             groupTabs: Preferences.groupTabs(i))
+    }
+}
+
+
+/// Own fork: the pinned-window rules, kept as JSON in the `yunoPins` preference so they live outside the app and
+/// survive a Chrome restart (a window id does not, a window's place does). Edit with `defaults write` while AltTab is
+/// quit, or let `AltTab --pin-focused=N` capture the front window.
+enum PinStore {
+    private static let key = "yunoPins"
+    private static var cachedRaw: String?
+    private static var cachedRules = [PinRule]()
+
+    static var rules: [PinRule] {
+        let raw = UserDefaults.standard.string(forKey: key) ?? ""
+        if raw != cachedRaw {
+            cachedRaw = raw
+            cachedRules = (raw.data(using: .utf8).flatMap { try? JSONDecoder().decode([PinRule].self, from: $0) }) ?? []
+        }
+        return cachedRules
+    }
+
+    static func save(_ rules: [PinRule]) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(rules), let raw = String(data: data, encoding: .utf8) else { return }
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+
+    /// Slot numbers are 1-based. A slot past the end appends, so pinning "5" with two rules stored makes slot 3.
+    static func pin(_ rule: PinRule, slot: Int) {
+        var all = rules
+        let index = max(0, slot - 1)
+        if index < all.count { all[index] = rule } else { all.append(rule) }
+        save(all)
+    }
+
+    static func unpin(slot: Int) {
+        var all = rules
+        guard (1...max(all.count, 1)).contains(slot), slot <= all.count else { return }
+        all.remove(at: slot - 1)
+        save(all)
+    }
+
+    /// A rule that matches `window` by app and exact place.
+    static func rule(for window: Window) -> PinRule? {
+        guard let bundleId = window.application.bundleIdentifier, let p = window.position, let s = window.size else { return nil }
+        return PinRule(bundleId: bundleId, x: Double(p.x).rounded(), y: Double(p.y).rounded(),
+            width: Double(s.width).rounded(), height: Double(s.height).rounded(), titleContains: nil, name: window.title, appWide: nil)
+    }
+
+    static func candidate(for window: Window) -> PinCandidate {
+        PinCandidate(bundleId: window.application.bundleIdentifier, title: window.title, position: window.position, size: window.size)
+    }
+
+    /// Candidates for `windows`. When a rule asks for tab URLs, Chrome windows also get theirs from the tab index (and the
+    /// index is refreshed in the background when it is stale; the open grid re-sorts when the answer lands).
+    static func candidates(for windows: [Window], rules: [PinRule]) -> [PinCandidate] {
+        let wantsUrls = rules.contains { !($0.urlContains ?? "").isEmpty }
+        if wantsUrls { ChromeTabIndex.refreshIfStale() }
+        let snapshots = wantsUrls ? ChromeTabIndex.snapshot : []
+        let result = windows.map { window -> PinCandidate in
+            var c = candidate(for: window)
+            if let urls = ChromeTabIndex.urls(of: window, in: snapshots) { c.urls = urls }
+            return c
+        }
+        // a window moved since the snapshot: ask again soon rather than after the full interval
+        if wantsUrls && ChromeTabIndex.consumeStaleFlag() { ChromeTabIndex.refreshIfStale(maxAge: 1) }
+        return result
+    }
+
+    /// 1-based slot whose rule currently claims `window`, if any.
+    static func slot(of window: Window) -> Int? {
+        PinResolver.firstMatchIndex(candidates(for: [window], rules: rules)[0], in: rules).map { $0 + 1 }
+    }
+
+    /// Moves/creates the pin for `window` at `slot`. `appWide` pins every window of the app; otherwise the window is
+    /// remembered by its top-left corner, so it keeps its slot when resized but not when moved. A rule that already claims
+    /// the window keeps its own shape unless the app-wide choice changes.
+    static func place(window: Window, slot: Int, appWide: Bool) {
+        let all = rules
+        let existing = PinResolver.firstMatchIndex(candidates(for: [window], rules: all)[0], in: all)
+        guard let bundleId = window.application.bundleIdentifier else { return }
+        let rule: PinRule
+        if appWide {
+            rule = PinRule(bundleId: bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil,
+                name: window.application.localizedName, appWide: true)
+        } else if let i = existing, all[i].appWide != true {
+            rule = all[i]
+        } else if var fresh = PinStore.rule(for: window) {
+            fresh.width = nil; fresh.height = nil
+            rule = fresh
+        } else { return }
+        save(PinResolver.placing(rule, slot: slot, in: all, replacingIndex: existing))
+    }
+
+    /// Pins `window` to `slot` with an explicit rule (the URL rules); a rule that already claims the window is replaced.
+    static func place(rule: PinRule, for window: Window, slot: Int) {
+        let all = rules
+        let existing = PinResolver.firstMatchIndex(candidates(for: [window], rules: all)[0], in: all)
+        save(PinResolver.placing(rule, slot: slot, in: all, replacingIndex: existing))
+    }
+
+    static func unpin(window: Window) {
+        guard let slot = slot(of: window) else { return }
+        unpin(slot: slot)
+    }
+
+    /// Drops every rule that no current window matches (a window that moved, an app that was closed). Rules of a window that
+    /// is merely off-screen still match; only rules with nothing behind them go.
+    static func pruneUnmatched(_ windows: [Window]) {
+        let candidates = windows.filter { !$0.isWindowlessApp }.map { candidate(for: $0) }
+        save(rules.filter { rule in candidates.contains { PinResolver.matches(rule, $0) } })
+    }
+}
+
+
+/// Own fork: what Chrome says about its windows and tabs. One AppleScript call (about 0.2 s for 19 windows / 380 tabs) gives every
+/// window's frame, active-tab title and tab URLs; the result is cached and refreshed in the background, never while the
+/// switcher waits for it. Needs macOS's "control Google Chrome" permission once; without it the index stays empty and URL rules
+/// simply match nothing.
+enum ChromeTabIndex {
+    static let bundleId = "com.google.Chrome"
+    private(set) static var snapshot = [BrowserWindowSnapshot]()
+    private static var lastRefresh = Date.distantPast
+    private static var inFlight = false
+    private static let scriptLines = [
+        "set sepU to (ASCII character 31)",
+        "set sepR to (ASCII character 30)",
+        "tell application \"Google Chrome\"",
+        "if not running then return \"\"",
+        "set bs to bounds of every window",
+        "set ts to title of active tab of every window",
+        "set allUrls to URL of every tab of every window",
+        "end tell",
+        "set outText to \"\"",
+        "repeat with i from 1 to (count of bs)",
+        "set b to item i of bs",
+        "set row to (item 1 of b as text) & sepU & (item 2 of b as text) & sepU & (item 3 of b as text) & sepU & (item 4 of b as text) & sepU & (item i of ts)",
+        "repeat with u in (item i of allUrls)",
+        "set row to row & sepU & (u as text)",
+        "end repeat",
+        "set outText to outText & row & sepR",
+        "end repeat",
+        "return outText",
+    ]
+
+    static var isChromeRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty }
+
+    /// Last URLs seen for each Chrome window id. A window that was just moved or resized no longer sits where the cached snapshot
+    /// says, so it cannot be matched by frame until the next refresh; it keeps what we knew about it instead of dropping out
+    /// of its slot (and jumping back when the refresh lands).
+    private static var urlsByWindow = [CGWindowID: [String]]()
+    private static var usedStaleUrls = false
+
+    /// URLs of `window`'s tabs, or nil when it is not a Chrome window the index knows.
+    static func urls(of window: Window, in snapshots: [BrowserWindowSnapshot]) -> [String]? {
+        guard !snapshots.isEmpty, window.application.bundleIdentifier == bundleId, let wid = window.cgWindowId else { return nil }
+        if let p = window.position, let s = window.size,
+           let i = BrowserSnapshot.match(position: p, size: s, title: window.title, in: snapshots) {
+            urlsByWindow[wid] = snapshots[i].urls
+            return snapshots[i].urls
+        }
+        if let known = urlsByWindow[wid] {
+            usedStaleUrls = true
+            return known
+        }
+        return nil
+    }
+
+    /// True once after a window had to fall back to its remembered URLs: the snapshot is out of date for it.
+    static func consumeStaleFlag() -> Bool {
+        defer { usedStaleUrls = false }
+        return usedStaleUrls
+    }
+
+    static func refreshIfStale(maxAge: TimeInterval = 5) {
+        guard !inFlight, Date().timeIntervalSince(lastRefresh) > maxAge, isChromeRunning else { return }
+        inFlight = true
+        lastRefresh = Date()
+        DispatchQueue.global(qos: .utility).async {
+            let text = runScript()
+            DispatchQueue.main.async {
+                inFlight = false
+                lastRefresh = Date()
+                guard let text else { return }
+                let fresh = BrowserSnapshot.parse(text)
+                guard fresh != snapshot else { return }
+                snapshot = fresh
+                if SwitcherSession.isActive { App.refreshOpenUiImmediatelyAfterExternalEvent([]) }
+            }
+        }
+    }
+
+    /// `osascript` in a child process: it can be stopped when Chrome hangs, which an in-process AppleScript call cannot.
+    private static func runScript() -> String? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = scriptLines.flatMap { ["-e", $0] }
+        let out = Pipe()
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { return nil }
+        let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6, execute: timeout)
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        timeout.cancel()
+        guard task.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 }

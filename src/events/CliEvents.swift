@@ -127,6 +127,44 @@ class CliServer {
             window.focus()
             return noOutput
         }
+        // Pinned windows (own fork). `--pin-focused=N` stores the app and place of the window that was in front
+        // before this command ran; N is a 1-based slot. The command line of a terminal makes the terminal the front
+        // window, so run it from a launcher that does not take focus (BetterTouchTool) or pass a slot for a window you
+        // have just clicked.
+        if rawValue == "--pins" {
+            return PinStore.rules.enumerated().map { "\($0.offset + 1): \($0.element.name ?? "") \($0.element.bundleId) \($0.element.appWide == true ? "app" : "") \($0.element.urlContains.map { "url=" + $0 } ?? "") \($0.element.x ?? -1),\($0.element.y ?? -1),\($0.element.width ?? -1),\($0.element.height ?? -1)" }.joined(separator: "\n")
+        }
+        if rawValue.hasPrefix("--pin-focused="), let slot = Int(rawValue.dropFirst("--pin-focused=".count)), slot >= 1 {
+            guard let window = (Windows.list.first { $0.lastFocusOrder == 0 && !$0.isWindowlessApp }), let rule = PinStore.rule(for: window) else { return error }
+            PinStore.pin(rule, slot: slot)
+            return "pinned slot \(slot): \(rule.name ?? "") (\(rule.bundleId))"
+        }
+        // `--pin-window=SLOT:WID` pins a window by its id (see `--detailed-list`), for a caller that is not the front app.
+        // `--pin-window=SLOT:WID:corner` keeps only the top-left corner, so the window may be resized and still match;
+        // `--pin-window=SLOT:WID:app` pins every window of the app.
+        if rawValue.hasPrefix("--pin-window=") {
+            let parts = rawValue.dropFirst("--pin-window=".count).split(separator: ":")
+            guard parts.count >= 2, let slot = Int(parts[0]), slot >= 1, let wid = CGWindowID(parts[1]),
+                  let window = (Windows.list.first { $0.cgWindowId == wid }), var rule = PinStore.rule(for: window) else { return error }
+            if parts.count >= 3, parts[2] == "corner" { rule.width = nil; rule.height = nil }
+            if parts.count >= 3, parts[2].hasPrefix("url=") {
+                let needle = ([String(parts[2].dropFirst(4))] + parts[3...].map(String.init)).joined(separator: ":")
+                guard !needle.isEmpty else { return error }
+                rule = PinRule(bundleId: rule.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: needle, urlContains: needle)
+            }
+            if parts.count >= 3, parts[2] == "app" { rule = PinRule(bundleId: rule.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: window.application.localizedName, appWide: true) }
+            PinStore.pin(rule, slot: slot)
+            return "pinned slot \(slot): \(rule.name ?? "") (\(rule.bundleId))"
+        }
+        if rawValue == "--prune-pins" {
+            let before = PinStore.rules.count
+            PinStore.pruneUnmatched(Windows.list)
+            return "pins: \(before) -> \(PinStore.rules.count)"
+        }
+        if rawValue.hasPrefix("--unpin="), let slot = Int(rawValue.dropFirst("--unpin=".count)), slot >= 1 {
+            PinStore.unpin(slot: slot)
+            return noOutput
+        }
         if rawValue.hasPrefix("--show="),
            let shortcutIndex = Int(rawValue.dropFirst("--show=".count)), (0..<Preferences.shortcutCount).contains(shortcutIndex) {
             App.showUi(shortcutIndex)
@@ -444,7 +482,7 @@ class CliClient {
     static func detectCommand() -> String? {
         let args = CommandLine.arguments
         if args.count == 2 && !args[1].starts(with: "--logs=") {
-            if args[1] == "--list" || args[1] == "--detailed-list" || args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1] == "--hide" || args[1].hasPrefix("--qa-mark=") || args[1].hasPrefix("--focus=") || args[1].hasPrefix("--focusUsingLastFocusOrder=") || args[1].hasPrefix("--show=") || args[1].hasPrefix("--toggle=") {
+            if args[1] == "--list" || args[1] == "--detailed-list" || args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1] == "--hide" || args[1].hasPrefix("--qa-mark=") || args[1].hasPrefix("--focus=") || args[1].hasPrefix("--focusUsingLastFocusOrder=") || args[1].hasPrefix("--show=") || args[1].hasPrefix("--toggle=") || args[1] == "--pins" || args[1] == "--prune-pins" || args[1].hasPrefix("--pin-focused=") || args[1].hasPrefix("--unpin=") || args[1].hasPrefix("--pin-window=") {
                 return args[1]
             }
         }

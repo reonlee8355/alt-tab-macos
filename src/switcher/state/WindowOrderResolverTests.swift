@@ -194,3 +194,150 @@ final class ApplicationRepresentativeResolverTests: XCTestCase {
             "available")
     }
 }
+
+/// Pins the own-fork "pinned windows" order: `PinResolver`. Pure data in, index order out.
+final class PinResolverTests: XCTestCase {
+    private let chrome = "com.google.Chrome"
+    private let left = PinRule(bundleId: "com.google.Chrome", x: 0, y: 30, width: 1280, height: 1410, titleContains: nil, name: "left", appWide: nil)
+    private let right = PinRule(bundleId: "com.google.Chrome", x: 1280, y: 30, width: 1280, height: 1410, titleContains: nil, name: "right", appWide: nil)
+
+    private func c(_ bundle: String? = "com.google.Chrome", title: String = "", at p: CGPoint? = nil, _ s: CGSize? = nil) -> PinCandidate {
+        PinCandidate(bundleId: bundle, title: title, position: p, size: s)
+    }
+    private let leftFrame = (CGPoint(x: 0, y: 30), CGSize(width: 1280, height: 1410))
+    private let rightFrame = (CGPoint(x: 1280, y: 30), CGSize(width: 1280, height: 1410))
+
+    func testNoRulesKeepsOrder() {
+        XCTAssertEqual(PinResolver.pinnedFirst([c(), c(), c()], rules: []), [0, 1, 2])
+    }
+
+    func testPinnedWindowsGoFirstInRuleOrder() {
+        let list = [c(at: CGPoint(x: 300, y: 80), CGSize(width: 900, height: 700)),
+                    c(at: rightFrame.0, rightFrame.1),
+                    c("com.apple.finder", at: leftFrame.0, leftFrame.1),
+                    c(at: leftFrame.0, leftFrame.1)]
+        // rule order wins over the incoming order; the other app's window at the same place does not match
+        XCTAssertEqual(PinResolver.pinnedFirst(list, rules: [left, right]), [3, 1, 0, 2])
+    }
+
+    func testFrameToleranceAndMismatch() {
+        let near = c(at: CGPoint(x: 6, y: 35), CGSize(width: 1275, height: 1415))
+        let far = c(at: CGPoint(x: 40, y: 30), CGSize(width: 1280, height: 1410))
+        XCTAssertTrue(PinResolver.matches(left, near))
+        XCTAssertFalse(PinResolver.matches(left, far))
+    }
+
+    func testTitleRuleAndEmptyRuleNeverMatchEverything() {
+        let t = PinRule(bundleId: chrome, x: nil, y: nil, width: nil, height: nil, titleContains: "gmail", name: nil, appWide: nil)
+        XCTAssertTrue(PinResolver.matches(t, c(title: "Inbox - Foo@Gmail.com")))
+        XCTAssertFalse(PinResolver.matches(t, c(title: "Drive")))
+        let empty = PinRule(bundleId: chrome, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: nil, appWide: nil)
+        XCTAssertFalse(PinResolver.matches(empty, c(title: "anything")))
+    }
+
+    func testCornerOnlyRuleLetsTheSizeFloat() {
+        let corner = PinRule(bundleId: chrome, x: 0, y: 30, width: nil, height: nil, titleContains: nil, name: nil, appWide: nil)
+        XCTAssertTrue(PinResolver.matches(corner, c(at: CGPoint(x: 0, y: 30), CGSize(width: 1505, height: 1410))))
+        XCTAssertTrue(PinResolver.matches(corner, c(at: CGPoint(x: 0, y: 30), CGSize(width: 1280, height: 1410))))
+        XCTAssertFalse(PinResolver.matches(corner, c(at: CGPoint(x: 1280, y: 30), CGSize(width: 1280, height: 1410))))
+        XCTAssertFalse(PinResolver.matches(corner, c()))   // no geometry known: not a match
+    }
+
+    func testAppWideRuleMatchesAnyWindowOfTheApp() {
+        let app = PinRule(bundleId: "com.anthropic.claudefordesktop", x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: nil, appWide: true)
+        XCTAssertTrue(PinResolver.matches(app, c("com.anthropic.claudefordesktop", title: "x", at: CGPoint(x: 5, y: 5), CGSize(width: 10, height: 10))))
+        XCTAssertTrue(PinResolver.matches(app, c("com.anthropic.claudefordesktop")))
+        XCTAssertFalse(PinResolver.matches(app, c(chrome)))
+    }
+
+    func testPlacingMovesAnExistingRuleInsteadOfDuplicating() {
+        let app = PinRule(bundleId: "a", x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: nil, appWide: true)
+        // [left, right] -> move left to slot 2 -> [right, left]
+        XCTAssertEqual(PinResolver.placing(left, slot: 2, in: [left, right], replacingIndex: 0), [right, left])
+        // a new rule goes in at the slot and pushes the others down
+        XCTAssertEqual(PinResolver.placing(app, slot: 1, in: [left, right], replacingIndex: nil), [app, left, right])
+        // a slot past the end appends; a slot below 1 becomes 1
+        XCTAssertEqual(PinResolver.placing(app, slot: 9, in: [left], replacingIndex: nil), [left, app])
+        XCTAssertEqual(PinResolver.placing(app, slot: 0, in: [left], replacingIndex: nil), [app, left])
+    }
+
+    func testFirstMatchIndex() {
+        let list = [left, right]
+        XCTAssertEqual(PinResolver.firstMatchIndex(c(at: rightFrame.0, rightFrame.1), in: list), 1)
+        XCTAssertNil(PinResolver.firstMatchIndex(c(), in: list))
+    }
+
+    func testAWindowIsPlacedByTheFirstRuleOnly() {
+        let both = PinRule(bundleId: chrome, x: nil, y: nil, width: nil, height: nil, titleContains: "mail", name: nil, appWide: nil)
+        let list = [c(title: "mail", at: rightFrame.0, rightFrame.1), c(title: "x", at: leftFrame.0, leftFrame.1)]
+        XCTAssertEqual(PinResolver.pinnedFirst(list, rules: [both, right, left]), [0, 1])
+    }
+
+    func testRuleCodableRoundTrip() throws {
+        let data = try JSONEncoder().encode([left, right])
+        XCTAssertEqual(try JSONDecoder().decode([PinRule].self, from: data), [left, right])
+    }
+}
+
+/// Pins the own-fork browser tab index: snapshot parsing, window matching, placeholder-URL unwrapping, URL rules.
+final class BrowserSnapshotTests: XCTestCase {
+    private let us = "\u{1F}", rs = "\u{1E}"
+
+    func testParseReadsBoundsTitleAndUrls() {
+        let text = "0\(us)30\(us)1280\(us)1440\(us)Inbox\(us)https://mail.google.com/mail/u/0/#inbox\(us)https://example.com/\(rs)" +
+                   "1280\(us)30\(us)2560\(us)1440\(us)Cal\(us)https://calendar.google.com/\(rs)"
+        let wins = BrowserSnapshot.parse(text)
+        XCTAssertEqual(wins.count, 2)
+        XCTAssertEqual(wins[0].bounds, [0, 30, 1280, 1440])
+        XCTAssertEqual(wins[0].activeTitle, "Inbox")
+        XCTAssertEqual(wins[0].urls, ["https://mail.google.com/mail/u/0/#inbox", "https://example.com/"])
+        XCTAssertEqual(wins[1].urls, ["https://calendar.google.com/"])
+    }
+
+    func testParseIgnoresGarbageAndEmpty() {
+        XCTAssertEqual(BrowserSnapshot.parse(""), [])
+        XCTAssertEqual(BrowserSnapshot.parse("a\(us)b\(rs)"), [])
+    }
+
+    func testMatchByFrameThenByTitleAndNeverGuesses() {
+        let a = BrowserWindowSnapshot(bounds: [0, 30, 1280, 1440], activeTitle: "Inbox", urls: [])
+        let b = BrowserWindowSnapshot(bounds: [418, 1479, 2128, 2552], activeTitle: "Admin", urls: [])
+        let c = BrowserWindowSnapshot(bounds: [418, 1479, 2128, 2552], activeTitle: "New Tab", urls: [])
+        let snaps = [a, b, c]
+        XCTAssertEqual(BrowserSnapshot.match(position: CGPoint(x: 2, y: 30), size: CGSize(width: 1278, height: 1410), title: "x", in: snaps), 0)
+        // two windows on top of each other: the active tab's title decides
+        XCTAssertEqual(BrowserSnapshot.match(position: CGPoint(x: 418, y: 1479), size: CGSize(width: 1710, height: 1073), title: "Admin - Google Chrome", in: snaps), 1)
+        XCTAssertEqual(BrowserSnapshot.match(position: CGPoint(x: 418, y: 1479), size: CGSize(width: 1710, height: 1073), title: "New Tab - Google Chrome", in: snaps), 2)
+        // still ambiguous (neither title) or no frame match: no answer
+        XCTAssertNil(BrowserSnapshot.match(position: CGPoint(x: 418, y: 1479), size: CGSize(width: 1710, height: 1073), title: "Other", in: snaps))
+        XCTAssertNil(BrowserSnapshot.match(position: CGPoint(x: 900, y: 900), size: CGSize(width: 100, height: 100), title: "Inbox", in: snaps))
+    }
+
+    func testRealURLUnwrapsSuspendedAndReplacedPlaceholders() {
+        let suspended = "chrome-extension://noogafoofpebimajpfpamcfhoaifemoa/suspended.html#ttl=Foo&pos=380&uri=https://example.com/a?x=1&y=2"
+        XCTAssertEqual(BrowserSnapshot.realURL(suspended), "https://example.com/a?x=1&y=2")
+        let replaced = "chrome-extension://iaiomicjabeggjcfkbimgmglanimpnae/replaced/index.html?state=redirect&title=T&url=chrome-extension%3A%2F%2Fnoogafoofpebimajpfpamcfhoaifemoa%2Fsuspended.html%23ttl%3DInstagram%26pos%3D0%26uri%3Dhttps%3A%2F%2Fwww.instagram.com%2Fx%2F&favIconUrl=data%3Aimage%2Fpng%3Bbase64%2CAAAA"
+        XCTAssertEqual(BrowserSnapshot.realURL(replaced), "https://www.instagram.com/x/")
+        XCTAssertEqual(BrowserSnapshot.realURL("https://a.example/?url=https://b.example/"), "https://a.example/?url=https://b.example/")
+        XCTAssertEqual(BrowserSnapshot.realURL("chrome-extension://x/nothing.html"), "chrome-extension://x/nothing.html")
+        XCTAssertLessThanOrEqual(BrowserSnapshot.realURL("https://a.example/" + String(repeating: "x", count: 900)).count, 500)
+    }
+
+    func testSiteKey() {
+        XCTAssertEqual(BrowserSnapshot.siteKey("https://mail.google.com/mail/u/0/#inbox"), "mail.google.com/mail/u/0")
+        XCTAssertEqual(BrowserSnapshot.siteKey("https://calendar.google.com/calendar/r?x=1"), "calendar.google.com/calendar/r")
+        XCTAssertEqual(BrowserSnapshot.siteKey("https://example.com"), "example.com")
+        XCTAssertNil(BrowserSnapshot.siteKey("chrome://settings"))
+        XCTAssertNil(BrowserSnapshot.siteKey("not a url"))
+    }
+
+    func testUrlRuleMatchesAnyTabAndNeedsUrls() {
+        let rule = PinRule(bundleId: "com.google.Chrome", x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: nil, appWide: nil, urlContains: "mail.google.com/mail/u/0")
+        var c = PinCandidate(bundleId: "com.google.Chrome", title: "t", position: nil, size: nil)
+        XCTAssertFalse(PinResolver.matches(rule, c))   // no tab index yet: no match, never "everything"
+        c.urls = ["https://example.com/", "https://MAIL.google.com/mail/u/0/#inbox"]
+        XCTAssertTrue(PinResolver.matches(rule, c))
+        c.urls = ["https://mail.google.com/mail/u/1/#inbox"]
+        XCTAssertFalse(PinResolver.matches(rule, c))
+    }
+}
