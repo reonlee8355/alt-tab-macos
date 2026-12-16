@@ -6,6 +6,7 @@ class CursorEvents {
     private static var shouldBeEnabled: Bool!
     private static var mouseDownTarget: AnyObject?
     private static var mouseDownInsideSearchField = false
+    private static var mouseDownLocation = CGPoint.zero
     /// true once the tap has observed a leftMouseDown since the switcher showed (reset per gesture and on
     /// each show). A drag from another app started before the switcher showed, so its down was never seen —
     /// that is how `handleLeftMouseUp` recognizes a drop's up and yields it (see `DragAndDropResolver`).
@@ -37,7 +38,7 @@ class CursorEvents {
     }
 
     private static func observe_() {
-        let eventMask = [CGEventType.leftMouseDown, CGEventType.leftMouseUp, CGEventType.rightMouseDown, CGEventType.rightMouseUp, CGEventType.otherMouseDown, CGEventType.otherMouseUp, CGEventType.mouseMoved].reduce(CGEventMask(0), { $0 | (1 << $1.rawValue) })
+        let eventMask = [CGEventType.leftMouseDown, CGEventType.leftMouseUp, CGEventType.rightMouseDown, CGEventType.rightMouseUp, CGEventType.otherMouseDown, CGEventType.otherMouseUp, CGEventType.mouseMoved, CGEventType.leftMouseDragged].reduce(CGEventMask(0), { $0 | (1 << $1.rawValue) })
         // CGEvent.tapCreate returns nil if ensureAccessibilityCheckboxIsChecked() didn't pass
         eventTap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -60,6 +61,7 @@ class CursorEvents {
         switch type {
             case .leftMouseDown: return handleLeftMouseDown(cgEvent)
             case .leftMouseUp: return handleLeftMouseUp(cgEvent)
+            case .leftMouseDragged: return handleLeftMouseDragged(cgEvent)
             case .rightMouseDown: return handleRightMouseDown(cgEvent)
             case .rightMouseUp: return handleRightMouseUp(cgEvent)
             case .otherMouseDown: return handleOtherMouseDown(cgEvent)
@@ -82,12 +84,39 @@ class CursorEvents {
         mouseDownInsideSearchField = false
         guard isPointerInsideUi() else { return nil }
         mouseDownTarget = (findButtonUnderPointer() ?? findTileViewUnderPointer()) as AnyObject?
+        mouseDownLocation = cgEvent.location
+        return nil
+    }
+
+    /// Own fork: dragging a tile of the dense grid picks it up; where it is dropped decides its pin slot (see `PinDrag`).
+    private static func handleLeftMouseDragged(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
+        guard sawLeftMouseDown, !ContextMenuEvents.isMenuOpen, !mouseDownInsideSearchField, SwitcherSession.isActive else {
+            PinDrag.cancel()
+            return Unmanaged.passUnretained(cgEvent)
+        }
+        if let drag = PinDrag.active {
+            drag.update(cgEvent.location)
+            return nil
+        }
+        guard Appearance.denseGridActive, let tile = mouseDownTarget as? TileView, let window = tile.window_, !window.isWindowlessApp,
+              Search.normalizedQuery(SwitcherSession.current?.searchQuery ?? "").isEmpty else {
+            return Unmanaged.passUnretained(cgEvent)
+        }
+        let moved = hypot(cgEvent.location.x - mouseDownLocation.x, cgEvent.location.y - mouseDownLocation.y)
+        guard moved >= 8 else { return nil }
+        PinDrag.begin(tile, window, cgEvent.location)
         return nil
     }
 
     private static func handleLeftMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
         let sawDown = sawLeftMouseDown
         sawLeftMouseDown = false
+        if let drag = PinDrag.active {
+            let drop = drag.finish()
+            mouseDownTarget = nil
+            if let drop { PinMenu.showDrop(for: drag.window, slot: drop, at: cgEvent.location) }
+            return nil
+        }
         // a drag from another app ends with a leftMouseUp whose matching down we never saw (it happened
         // before the switcher showed). Don't swallow it, or the drop never concludes and the file stays
         // stuck on the cursor — whether released on a tile, the padding around the tiles, or outside the
@@ -230,8 +259,18 @@ class CursorEvents {
 final class PinMenu: NSObject {
     private static var current: PinMenu?
     private let window: Window
+    /// Set when the menu comes from a drop: the slot is already decided, the menu only asks what to pin by.
+    private let presetSlot: Int?
+    private var dropLocation = CGPoint.zero
 
-    private init(_ window: Window) { self.window = window }
+    private init(_ window: Window, presetSlot: Int? = nil) { self.window = window; self.presetSlot = presetSlot }
+
+    static func showDrop(for window: Window, slot: Int, at cgLocation: CGPoint) {
+        let menu = PinMenu(window, presetSlot: slot)
+        menu.dropLocation = cgLocation
+        current = menu
+        DispatchQueue.main.async { menu.popUp() }
+    }
 
     /// Opened on the next turn of the run loop: the right-click arrives inside an event-tap callback, which must not sit in a
     /// menu's tracking loop.
@@ -243,6 +282,7 @@ final class PinMenu: NSObject {
 
     private func popUp() {
         guard let view = TilesPanel.shared.contentView else { PinMenu.current = nil; return }
+        if let slot = presetSlot { popUpDrop(slot, in: view); return }
         let menu = NSMenu()
         menu.autoenablesItems = false
         let current = PinStore.slot(of: window)
@@ -265,6 +305,62 @@ final class PinMenu: NSObject {
         let point = view.convert(TilesPanel.shared.mouseLocationOutsideOfEventStream, from: nil)
         menu.popUp(positioning: nil, at: point, in: view)
         // Keep `self` alive while the menu runs; the actions have fired by the time popUp returns.
+        PinMenu.current = nil
+    }
+
+    /// The menu after a drop at `slot`: pin by app, Chrome site or Chrome tab group, move the existing pin, or cancel.
+    private func popUpDrop(_ slot: Int, in view: NSView) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let header = NSMenuItem(title: "\(window.application.localizedName ?? "")  →  \(slot)番に固定", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
+        let refresh = { App.refreshOpenUiImmediatelyAfterExternalEvent([]) }
+        if PinStore.slot(of: window) != nil {
+            menu.addItem(actionItem("今の固定のまま、この位置へ移動") { [window] in PinStore.move(window: window, to: slot); refresh() })
+        }
+        menu.addItem(actionItem("この位置にアプリで固定（全部の窓）") { [window] in PinStore.place(window: window, slot: slot, appWide: true); refresh() })
+        if window.application.bundleIdentifier == ChromeTabIndex.bundleId {
+            let sites = NSMenu()
+            if let urls = ChromeTabIndex.urls(of: window, in: ChromeTabIndex.snapshot) {
+                var seen = Set<String>()
+                for key in urls.compactMap({ BrowserSnapshot.siteKey($0) }).filter({ seen.insert($0).inserted }).prefix(15) {
+                    sites.addItem(actionItem(key) { [window] in
+                        PinStore.place(rule: PinRule(bundleId: ChromeTabIndex.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: key, urlContains: key), for: window, slot: slot)
+                        refresh()
+                    })
+                }
+            } else {
+                ChromeTabIndex.refreshIfStale(maxAge: 0)
+            }
+            if sites.items.isEmpty { let none = NSMenuItem(title: "取得中、または使えるURLなし", action: nil, keyEquivalent: ""); none.isEnabled = false; sites.addItem(none) }
+            let siteItem = NSMenuItem(title: "この位置にChrome URLで固定", action: nil, keyEquivalent: "")
+            siteItem.submenu = sites
+            menu.addItem(siteItem)
+
+            let groups = NSMenu()
+            let known = window.cgWindowId.flatMap { ChromeTabGroups.byWindow[$0] } ?? []
+            for name in known {
+                groups.addItem(actionItem("グループ「\(name)」") { [window] in
+                    PinStore.place(rule: PinRule(bundleId: ChromeTabIndex.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: "グループ: " + name, tabGroup: name), for: window, slot: slot)
+                    refresh()
+                })
+            }
+            if known.isEmpty { let none = NSMenuItem(title: "名前のあるタブグループがありません", action: nil, keyEquivalent: ""); none.isEnabled = false; groups.addItem(none) }
+            let groupItem = NSMenuItem(title: "この位置にChromeタブグループ名で固定", action: nil, keyEquivalent: "")
+            groupItem.submenu = groups
+            menu.addItem(groupItem)
+        }
+        if PinStore.slot(of: window) != nil {
+            menu.addItem(.separator())
+            menu.addItem(actionItem("固定を解除") { [window] in PinStore.unpin(window: window); refresh() })
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "キャンセル", action: nil, keyEquivalent: ""))
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let point = view.convert(TilesPanel.shared.convertPoint(fromScreen: NSPoint(x: dropLocation.x, y: primaryHeight - dropLocation.y)), from: nil)
+        menu.popUp(positioning: nil, at: point, in: view)
         PinMenu.current = nil
     }
 
@@ -392,4 +488,118 @@ final class PinMenuAction: NSObject {
     private let run: () -> Void
     init(_ run: @escaping () -> Void) { self.run = run }
     @objc func fire() { run() }
+}
+
+/// Own fork: picks a tile of the dense grid up. A ghost follows the pointer and a bar shows between which tiles it would land; on
+/// release the slot that position means is handed to `PinMenu.showDrop`. Windows are never moved: this only edits the pin list.
+final class PinDrag {
+    private(set) static var active: PinDrag?
+
+    let window: Window
+    private let tile: TileView
+    private let parent: NSView            // the scroll view's document view: the tiles live here, and the thumbnails are painted on layers of it
+    private let marker = NSView()
+    private let ghost = NSView()
+    private let tiles: [TileView]
+    private let rects: [NSRect]           // tile frames in `parent` (never change during the drag)
+    private var grabOffset = NSPoint.zero
+    private var slot: Int?
+
+    static func begin(_ tile: TileView, _ window: Window, _ cgLocation: CGPoint) {
+        guard active == nil, let parent = tile.superview else { return }
+        let drag = PinDrag(tile, window, parent, cgLocation)
+        active = drag
+        drag.update(cgLocation)
+    }
+
+    static func cancel() {
+        active?.tearDown()
+        active = nil
+    }
+
+    private init(_ tile: TileView, _ window: Window, _ parent: NSView, _ cgLocation: CGPoint) {
+        self.tile = tile
+        self.window = window
+        self.parent = parent
+        let all = parent.subviews.compactMap { $0 as? TileView }.filter { $0.window_ != nil && !$0.frame.isEmpty }
+        tiles = all
+        rects = all.map { $0.frame }
+        marker.wantsLayer = true
+        marker.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        marker.layer?.cornerRadius = 2
+        ghost.frame = NSRect(origin: .zero, size: tile.frame.size)
+        ghost.wantsLayer = true
+        if let layer = ghost.layer {
+            layer.backgroundColor = NSColor.white.withAlphaComponent(0.45).cgColor
+            layer.borderColor = NSColor.systemRed.cgColor
+            layer.borderWidth = 6
+            layer.cornerRadius = 6
+            layer.opacity = 0.6
+            layer.zPosition = 10000
+        }
+        marker.layer?.zPosition = 20000
+        // the tiles' images are layers of the document view, not subviews, so the picked-up copy is a new view on top of them
+        parent.addSubview(ghost)
+        parent.addSubview(marker)   // above the copy, so the target stays visible
+        let p = PinDrag.pointer(cgLocation, in: parent)
+        grabOffset = NSPoint(x: p.x - tile.frame.origin.x, y: p.y - tile.frame.origin.y)
+        tile.alphaValue = 0.35
+    }
+
+    /// The tap swallows the drag events, so neither the panel nor `NSEvent.mouseLocation` follow the pointer: use the event's own
+    /// position (global, origin top-left) and convert it to the document view.
+    private static func pointer(_ cgLocation: CGPoint, in view: NSView) -> NSPoint {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let screenPoint = NSPoint(x: cgLocation.x, y: primaryHeight - cgLocation.y)
+        return view.convert(TilesPanel.shared.convertPoint(fromScreen: screenPoint), from: nil)
+    }
+
+    /// Follows the pointer and recomputes where a drop would land.
+    func update(_ cgLocation: CGPoint) {
+        // a refresh of the tile list replaces the document view's subviews and would drop the copy and the bar: put them back
+        if ghost.superview == nil { parent.addSubview(ghost) }
+        if marker.superview == nil { parent.addSubview(marker) }
+        let p = PinDrag.pointer(cgLocation, in: parent)
+        ghost.setFrameOrigin(NSPoint(x: p.x - grabOffset.x, y: p.y - grabOffset.y))
+        guard !tiles.isEmpty, let draggedIndex = tiles.firstIndex(where: { $0 === tile }) else { marker.isHidden = true; slot = nil; return }
+        let nearest = rects.indices.min { distance(p, rects[$0]) < distance(p, rects[$1]) }!
+        let before = p.x < rects[nearest].midX
+        let dropBefore = nearest + (before ? 0 : 1)
+        let rules = PinStore.rules
+        let candidates = PinStore.candidates(for: tiles.compactMap { $0.window_ }, rules: rules)
+        let ruleIndices = candidates.map { PinResolver.firstMatchIndex($0, in: rules) }
+        slot = PinResolver.dropSlot(ruleIndices: ruleIndices, dropBefore: dropBefore, dragged: draggedIndex)
+        marker.isHidden = false
+        let width: CGFloat = 8
+        let gap = max(Appearance.interCellPadding, 6)
+        let prev = dropBefore - 1, next = dropBefore
+        if rects.indices.contains(prev), rects.indices.contains(next), abs(rects[prev].midY - rects[next].midY) < rects[next].height / 2 {
+            // between two tiles of one row: exactly the middle of the gap, whichever tile the pointer is nearer to
+            let x = (rects[prev].maxX + rects[next].minX) / 2
+            marker.frame = NSRect(x: x - width / 2, y: rects[next].minY, width: width, height: rects[next].height)
+        } else {
+            // start or end of a row
+            let r = rects[nearest]
+            marker.frame = NSRect(x: (before ? r.minX - gap / 2 : r.maxX + gap / 2) - width / 2, y: r.minY, width: width, height: r.height)
+        }
+    }
+
+    /// Ends the drag and returns the slot the drop means (nil when there is no sensible target).
+    func finish() -> Int? {
+        let result = slot
+        tearDown()
+        PinDrag.active = nil
+        return result
+    }
+
+    private func tearDown() {
+        marker.removeFromSuperview()
+        ghost.removeFromSuperview()
+        tile.alphaValue = 1
+    }
+
+    private func distance(_ p: NSPoint, _ r: NSRect) -> CGFloat {
+        let dx = max(r.minX - p.x, 0, p.x - r.maxX), dy = max(r.minY - p.y, 0, p.y - r.maxY)
+        return hypot(dx, dy)
+    }
 }

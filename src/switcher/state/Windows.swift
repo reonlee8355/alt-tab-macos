@@ -1002,6 +1002,13 @@ enum PinStore {
         save(PinResolver.placing(rule, slot: slot, in: all, replacingIndex: existing))
     }
 
+    /// Moves the rule that already claims `window` to `slot` (the others shift), without changing what the rule matches.
+    static func move(window: Window, to slot: Int) {
+        let all = rules
+        guard let i = PinResolver.firstMatchIndex(candidates(for: [window], rules: all)[0], in: all) else { return }
+        save(PinResolver.placing(all[i], slot: slot, in: all, replacingIndex: i))
+    }
+
     static func unpin(window: Window) {
         guard let slot = slot(of: window) else { return }
         unpin(slot: slot)

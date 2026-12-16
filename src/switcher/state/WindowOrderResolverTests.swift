@@ -261,6 +261,22 @@ final class PinResolverTests: XCTestCase {
         XCTAssertEqual(PinResolver.placing(app, slot: 0, in: [left], replacingIndex: nil), [app, left])
     }
 
+    func testDropSlot() {
+        // tiles: A B C D (rules 0..3), then two unpinned windows
+        let rules: [Int?] = [0, 1, 2, 3, nil, nil]
+        // an unpinned tile (4) dropped in front of C (index 2) becomes slot 3; behind D (index 4 = after the last pinned) appends
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 2, dragged: 4), 3)
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 4, dragged: 5), 5)
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 6, dragged: 4), 5)
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 0, dragged: 5), 1)
+        // a pinned tile moved up / down: its own rule does not count
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 1, dragged: 3), 2)   // D in front of B
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 4, dragged: 0), 4)   // A behind D
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 2, dragged: 2), 3)   // dropped where it is: same slot
+        // two tiles on one rule count once
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: [0, 1, 1, 2, nil], dropBefore: 3, dragged: 4), 3)
+    }
+
     func testFirstMatchIndex() {
         let list = [left, right]
         XCTAssertEqual(PinResolver.firstMatchIndex(c(at: rightFrame.0, rightFrame.1), in: list), 1)
