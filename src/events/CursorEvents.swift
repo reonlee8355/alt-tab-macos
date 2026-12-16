@@ -368,7 +368,7 @@ final class PinMenu: NSObject {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let sub = NSMenu()
         let count = PinStore.rules.count
-        let slots = min(9, max(1, PinStore.slot(of: window) == nil ? count + 1 : count))
+        let slots = max(1, PinStore.slot(of: window) == nil ? count + 1 : count)
         for slot in 1...slots {
             // one selector per kind: no value has to survive a round trip through the menu item
             let slotItem = NSMenuItem(title: "\(slot)番", action: appWide ? #selector(pickApp(_:)) : #selector(pickWindow(_:)), keyEquivalent: "")
@@ -397,7 +397,7 @@ final class PinMenu: NSObject {
         var seen = Set<String>()
         let keys = urls.compactMap { BrowserSnapshot.siteKey($0) }.filter { seen.insert($0).inserted }.prefix(15)
         let count = PinStore.rules.count
-        let slots = min(9, max(1, PinStore.slot(of: window) == nil ? count + 1 : count))
+        let slots = max(1, PinStore.slot(of: window) == nil ? count + 1 : count)
         for key in keys {
             let siteItem = NSMenuItem(title: key, action: nil, keyEquivalent: "")
             let slotMenu = NSMenu()
@@ -430,7 +430,7 @@ final class PinMenu: NSObject {
         let groups = known ?? BrowserSnapshot.tabGroupName(inTitle: window.title).map { [$0] } ?? []
         if known == nil { ChromeTabGroups.refreshIfStale(Windows.list, maxAge: 0) }
         let count = PinStore.rules.count
-        let slots = min(9, max(1, PinStore.slot(of: window) == nil ? count + 1 : count))
+        let slots = max(1, PinStore.slot(of: window) == nil ? count + 1 : count)
         for name in groups {
             let groupItem = NSMenuItem(title: "グループ「\(name)」", action: nil, keyEquivalent: "")
             let slotMenu = NSMenu()
