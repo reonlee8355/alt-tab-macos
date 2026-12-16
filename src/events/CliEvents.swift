@@ -131,8 +131,43 @@ class CliServer {
         // before this command ran; N is a 1-based slot. The command line of a terminal makes the terminal the front
         // window, so run it from a launcher that does not take focus (BetterTouchTool) or pass a slot for a window you
         // have just clicked.
+        // Read-only probe: dumps the Accessibility tree of a window (role, subrole, title, description) to see what an app exposes,
+        // e.g. whether Chrome shows its tab groups. `--ax-dump=WID` or `--ax-dump=WID:DEPTH` (default 6, at most 400 nodes).
+        if rawValue.hasPrefix("--ax-dump=") {
+            let parts = rawValue.dropFirst("--ax-dump=".count).split(separator: ":")
+            guard let wid = parts.first.flatMap({ CGWindowID($0) }), let element = (Windows.list.first { $0.cgWindowId == wid })?.axUiElement else { return error }
+            let maxDepth = parts.count > 1 ? (Int(parts[1]) ?? 6) : 6
+            var lines = [String](), budget = 400
+            func text(_ e: AXUIElement, _ name: String) -> String {
+                var v: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success, let s = v as? String else { return "" }
+                return String(s.prefix(60))
+            }
+            func walk(_ e: AXUIElement, _ depth: Int) {
+                guard budget > 0 else { return }
+                budget -= 1
+                lines.append(String(repeating: " ", count: depth) + "\(text(e, kAXRoleAttribute))/\(text(e, kAXSubroleAttribute)) title='\(text(e, kAXTitleAttribute))' desc='\(text(e, kAXDescriptionAttribute))' value='\(text(e, kAXValueAttribute))'")
+                guard depth < maxDepth else { return }
+                var kids: CFTypeRef?
+                if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success, let list = kids as? [AXUIElement] {
+                    for k in list { walk(k, depth + 1) }
+                }
+            }
+            walk(element, 0)
+            return lines.joined(separator: "\n")
+        }
+        // What the pin logic sees right now, per Chrome window: id, slot, groups, URL count. For watching whether anything flaps.
+        if rawValue == "--pin-state" {
+            let rules = PinStore.rules
+            let candidates = PinStore.candidates(for: Windows.list, rules: rules)
+            return Windows.list.enumerated().compactMap { (i, w) -> String? in
+                guard w.application.bundleIdentifier == ChromeTabIndex.bundleId, let wid = w.cgWindowId else { return nil }
+                let slot = PinResolver.firstMatchIndex(candidates[i], in: rules).map { $0 + 1 }
+                return "\(wid) pos=\(i) slot=\(slot.map(String.init) ?? "-") groups=\(candidates[i].tabGroups) urls=\(candidates[i].urls.count)"
+            }.joined(separator: "\n")
+        }
         if rawValue == "--pins" {
-            return PinStore.rules.enumerated().map { "\($0.offset + 1): \($0.element.name ?? "") \($0.element.bundleId) \($0.element.appWide == true ? "app" : "") \($0.element.urlContains.map { "url=" + $0 } ?? "") \($0.element.x ?? -1),\($0.element.y ?? -1),\($0.element.width ?? -1),\($0.element.height ?? -1)" }.joined(separator: "\n")
+            return PinStore.rules.enumerated().map { "\($0.offset + 1): \($0.element.name ?? "") \($0.element.bundleId) \($0.element.appWide == true ? "app" : "") \($0.element.urlContains.map { "url=" + $0 } ?? "") \($0.element.tabGroup.map { "group=" + $0 } ?? "") \($0.element.x ?? -1),\($0.element.y ?? -1),\($0.element.width ?? -1),\($0.element.height ?? -1)" }.joined(separator: "\n")
         }
         if rawValue.hasPrefix("--pin-focused="), let slot = Int(rawValue.dropFirst("--pin-focused=".count)), slot >= 1 {
             guard let window = (Windows.list.first { $0.lastFocusOrder == 0 && !$0.isWindowlessApp }), let rule = PinStore.rule(for: window) else { return error }
@@ -151,6 +186,11 @@ class CliServer {
                 let needle = ([String(parts[2].dropFirst(4))] + parts[3...].map(String.init)).joined(separator: ":")
                 guard !needle.isEmpty else { return error }
                 rule = PinRule(bundleId: rule.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: needle, urlContains: needle)
+            }
+            if parts.count >= 3, parts[2].hasPrefix("group=") {
+                let group = ([String(parts[2].dropFirst(6))] + parts[3...].map(String.init)).joined(separator: ":")
+                guard !group.isEmpty else { return error }
+                rule = PinRule(bundleId: rule.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: "グループ: " + group, tabGroup: group)
             }
             if parts.count >= 3, parts[2] == "app" { rule = PinRule(bundleId: rule.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: window.application.localizedName, appWide: true) }
             PinStore.pin(rule, slot: slot)
@@ -482,7 +522,7 @@ class CliClient {
     static func detectCommand() -> String? {
         let args = CommandLine.arguments
         if args.count == 2 && !args[1].starts(with: "--logs=") {
-            if args[1] == "--list" || args[1] == "--detailed-list" || args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1] == "--hide" || args[1].hasPrefix("--qa-mark=") || args[1].hasPrefix("--focus=") || args[1].hasPrefix("--focusUsingLastFocusOrder=") || args[1].hasPrefix("--show=") || args[1].hasPrefix("--toggle=") || args[1] == "--pins" || args[1] == "--prune-pins" || args[1].hasPrefix("--pin-focused=") || args[1].hasPrefix("--unpin=") || args[1].hasPrefix("--pin-window=") {
+            if args[1] == "--list" || args[1] == "--detailed-list" || args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1] == "--hide" || args[1].hasPrefix("--qa-mark=") || args[1].hasPrefix("--focus=") || args[1].hasPrefix("--focusUsingLastFocusOrder=") || args[1].hasPrefix("--show=") || args[1].hasPrefix("--toggle=") || args[1] == "--pins" || args[1] == "--pin-state" || args[1].hasPrefix("--ax-dump=") || args[1] == "--prune-pins" || args[1].hasPrefix("--pin-focused=") || args[1].hasPrefix("--unpin=") || args[1].hasPrefix("--pin-window=") {
                 return args[1]
             }
         }

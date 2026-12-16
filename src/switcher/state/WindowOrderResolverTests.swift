@@ -323,6 +323,41 @@ final class BrowserSnapshotTests: XCTestCase {
         XCTAssertLessThanOrEqual(BrowserSnapshot.realURL("https://a.example/" + String(repeating: "x", count: 900)).count, 500)
     }
 
+    func testTabGroupNameFromTitle() {
+        XCTAssertEqual(BrowserSnapshot.tabGroupName(inTitle: "スクリプト – Home Assistant - Ike グループの一部 - Google Chrome"), "Ike")
+        XCTAssertEqual(BrowserSnapshot.tabGroupName(inTitle: "Inbox - Gmail - Mail 窓 グループの一部 - メモリを大量に使用 - 858 MB - Google Chrome"), "Mail 窓")
+        XCTAssertNil(BrowserSnapshot.tabGroupName(inTitle: "Google カレンダー - 名前のないグループの一部 - Google Chrome"))
+        XCTAssertNil(BrowserSnapshot.tabGroupName(inTitle: "Instagram - Google Chrome"))
+        XCTAssertEqual(BrowserSnapshot.tabGroupMarker("Ike"), "Ike グループの一部")
+    }
+
+    func testGroupNameFromAxHeaderTitle() {
+        XCTAssertEqual(BrowserSnapshot.tabGroupName(inAxTitle: " グループ「1」 - 21 個のタブ •  Inbox (2) - Mail"), "1")
+        XCTAssertEqual(BrowserSnapshot.tabGroupName(inAxTitle: "グループ「Ike 」」 - 3 個のタブ • x"), "Ike 」")
+        XCTAssertNil(BrowserSnapshot.tabGroupName(inAxTitle: " 名前のないグループ - 17 個のタブ •  Some page"))
+        XCTAssertNil(BrowserSnapshot.tabGroupName(inAxTitle: "グループ「」 - 3 個のタブ"))
+        XCTAssertNil(BrowserSnapshot.tabGroupName(inAxTitle: "Inbox - 1 グループの一部"))
+    }
+
+    func testTabGroupRuleNeedsAnExactGroupName() {
+        let rule = PinRule(bundleId: "com.google.Chrome", x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: nil, tabGroup: "1")
+        var c = PinCandidate(bundleId: "com.google.Chrome", title: "t", position: nil, size: nil)
+        XCTAssertFalse(PinResolver.matches(rule, c))   // unknown groups: no match, never "everything"
+        c.tabGroups = ["11", "Ike"]
+        XCTAssertFalse(PinResolver.matches(rule, c))   // exact name, not a substring
+        c.tabGroups = ["Ike", "1"]
+        XCTAssertTrue(PinResolver.matches(rule, c))
+    }
+
+    func testTabGroupRuleMatchesOnlyTheGroupSegment() {
+        let rule = PinRule(bundleId: "com.google.Chrome", x: nil, y: nil, width: nil, height: nil,
+            titleContains: BrowserSnapshot.tabGroupMarker("Ike"), name: "Ike")
+        let inGroup = PinCandidate(bundleId: "com.google.Chrome", title: "HA - Ike グループの一部 - Google Chrome", position: nil, size: nil)
+        let other = PinCandidate(bundleId: "com.google.Chrome", title: "About Ike - Google Chrome", position: nil, size: nil)
+        XCTAssertTrue(PinResolver.matches(rule, inGroup))
+        XCTAssertFalse(PinResolver.matches(rule, other))
+    }
+
     func testSiteKey() {
         XCTAssertEqual(BrowserSnapshot.siteKey("https://mail.google.com/mail/u/0/#inbox"), "mail.google.com/mail/u/0")
         XCTAssertEqual(BrowserSnapshot.siteKey("https://calendar.google.com/calendar/r?x=1"), "calendar.google.com/calendar/r")

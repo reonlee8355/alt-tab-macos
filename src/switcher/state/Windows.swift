@@ -955,11 +955,14 @@ enum PinStore {
     /// index is refreshed in the background when it is stale; the open grid re-sorts when the answer lands).
     static func candidates(for windows: [Window], rules: [PinRule]) -> [PinCandidate] {
         let wantsUrls = rules.contains { !($0.urlContains ?? "").isEmpty }
+        let wantsGroups = rules.contains { !($0.tabGroup ?? "").isEmpty }
         if wantsUrls { ChromeTabIndex.refreshIfStale() }
+        if wantsGroups { ChromeTabGroups.refreshIfStale(Windows.list) }
         let snapshots = wantsUrls ? ChromeTabIndex.snapshot : []
         let result = windows.map { window -> PinCandidate in
             var c = candidate(for: window)
             if let urls = ChromeTabIndex.urls(of: window, in: snapshots) { c.urls = urls }
+            if wantsGroups, let wid = window.cgWindowId, let groups = ChromeTabGroups.byWindow[wid] { c.tabGroups = groups }
             return c
         }
         // a window moved since the snapshot: ask again soon rather than after the full interval
@@ -1106,5 +1109,72 @@ enum ChromeTabIndex {
         timeout.cancel()
         guard task.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+
+/// Own fork: the named tab groups of each Chrome window, read from the tab strip through the Accessibility API (the tab strip lists a
+/// header per group, visible tab or not; AppleScript cannot see groups at all). Read in the background and cached per window id, so a
+/// moved window keeps its groups. The page content of the window is never walked.
+enum ChromeTabGroups {
+    private(set) static var byWindow = [CGWindowID: [String]]()
+    private static var lastRefresh = Date.distantPast
+    private static var inFlight = false
+
+    static func refreshIfStale(_ windows: [Window], maxAge: TimeInterval = 5) {
+        guard !inFlight, Date().timeIntervalSince(lastRefresh) > maxAge, ChromeTabIndex.isChromeRunning else { return }
+        let targets: [(CGWindowID, AXUIElement)] = windows.compactMap { w in
+            guard w.application.bundleIdentifier == ChromeTabIndex.bundleId, let wid = w.cgWindowId, let ax = w.axUiElement else { return nil }
+            return (wid, ax)
+        }
+        guard !targets.isEmpty else { return }
+        inFlight = true
+        lastRefresh = Date()
+        DispatchQueue.global(qos: .utility).async {
+            var reads = [CGWindowID: [String]]()
+            for (wid, element) in targets {
+                // a read that never reached the tab strip (Chrome busy, tree not built yet) says nothing: keep what we knew
+                if let names = groupNames(in: element) { reads[wid] = names }
+            }
+            DispatchQueue.main.async {
+                inFlight = false
+                lastRefresh = Date()
+                // Only windows that no longer exist drop out. A window that merely was not readable this time (its AX element
+                // missing for a moment, a partial list passed in) keeps what we knew, or its pin would flap.
+                let alive = Set(Windows.list.compactMap { $0.cgWindowId })
+                var merged = byWindow.filter { alive.contains($0.key) }
+                for (wid, names) in reads { merged[wid] = names }
+                guard merged != byWindow else { return }
+                byWindow = merged
+                if SwitcherSession.isActive { App.refreshOpenUiImmediatelyAfterExternalEvent([]) }
+            }
+        }
+    }
+
+    /// Names of the named groups in one window, in tab-strip order (a header shows up twice in the tree; duplicates are dropped).
+    /// Nil when the tab strip was not reached at all, so the caller can tell "no named groups" from "could not read".
+    static func groupNames(in window: AXUIElement) -> [String]? {
+        AXUIElementSetMessagingTimeout(window, 1)
+        var names = [String](), nodes = 0, sawTabStrip = false
+        func walk(_ e: AXUIElement, _ depth: Int) {
+            guard nodes < 1500, depth <= 14 else { return }
+            nodes += 1
+            var role: CFTypeRef?
+            AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role)
+            let roleName = role as? String ?? ""
+            if roleName == "AXWebArea" { return }   // page content: big, and no tab strip inside
+            if roleName == "AXRadioButton" { sawTabStrip = true }
+            if roleName == "AXTabGroup" {
+                var title: CFTypeRef?
+                AXUIElementCopyAttributeValue(e, kAXTitleAttribute as CFString, &title)
+                if let t = title as? String, let name = BrowserSnapshot.tabGroupName(inAxTitle: t), !names.contains(name) { names.append(name) }
+            }
+            var kids: CFTypeRef?
+            if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success, let list = kids as? [AXUIElement] {
+                for k in list { walk(k, depth + 1) }
+            }
+        }
+        walk(window, 0)
+        return sawTabStrip ? names : nil
     }
 }

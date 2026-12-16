@@ -250,9 +250,9 @@ final class PinMenu: NSObject {
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
-        menu.addItem(submenuItem("この窓を固定（位置で判定）", appWide: false))
         menu.addItem(submenuItem("このアプリを固定（全部の窓）", appWide: true))
         if let urlItem = urlSubmenuItem() { menu.addItem(urlItem) }
+        if let groupItem = tabGroupSubmenuItem() { menu.addItem(groupItem) }
         menu.addItem(.separator())
         if current != nil {
             let unpin = NSMenuItem(title: "固定を解除", action: #selector(unpinWindow), keyEquivalent: "")
@@ -321,6 +321,40 @@ final class PinMenu: NSObject {
             sites.addItem(none)
         }
         item.submenu = sites
+        return item
+    }
+
+    /// Chrome windows: pin by a named tab group the window has (any tab, not just the visible one). The groups come from the tab strip
+    /// through the Accessibility API; the first right click after a change may need a second one while they are read.
+    private func tabGroupSubmenuItem() -> NSMenuItem? {
+        guard window.application.bundleIdentifier == ChromeTabIndex.bundleId else { return nil }
+        let item = NSMenuItem(title: "このChrome窓をタブグループで固定", action: nil, keyEquivalent: "")
+        let groupsMenu = NSMenu()
+        let known = window.cgWindowId.flatMap { ChromeTabGroups.byWindow[$0] }
+        let groups = known ?? BrowserSnapshot.tabGroupName(inTitle: window.title).map { [$0] } ?? []
+        if known == nil { ChromeTabGroups.refreshIfStale(Windows.list, maxAge: 0) }
+        let count = PinStore.rules.count
+        let slots = min(9, max(1, PinStore.slot(of: window) == nil ? count + 1 : count))
+        for name in groups {
+            let groupItem = NSMenuItem(title: "グループ「\(name)」", action: nil, keyEquivalent: "")
+            let slotMenu = NSMenu()
+            for slot in 1...slots {
+                slotMenu.addItem(actionItem("\(slot)番") { [window] in
+                    let rule = PinRule(bundleId: ChromeTabIndex.bundleId, x: nil, y: nil, width: nil, height: nil, titleContains: nil,
+                        name: "グループ: " + name, tabGroup: name)
+                    PinStore.place(rule: rule, for: window, slot: slot)
+                    App.refreshOpenUiImmediatelyAfterExternalEvent([])
+                })
+            }
+            groupItem.submenu = slotMenu
+            groupsMenu.addItem(groupItem)
+        }
+        if groups.isEmpty {
+            let none = NSMenuItem(title: known == nil ? "グループを取得中（もう一度右クリック）" : "名前のあるタブグループがありません", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            groupsMenu.addItem(none)
+        }
+        item.submenu = groupsMenu
         return item
     }
 

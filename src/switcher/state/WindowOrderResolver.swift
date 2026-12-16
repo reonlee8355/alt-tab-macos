@@ -126,6 +126,8 @@ struct PinRule: Codable, Equatable {
     var appWide: Bool? = nil
     /// A browser window matches when any of its tabs has a URL containing this text (needs the tab index, see `ChromeTabIndex`).
     var urlContains: String? = nil
+    /// A browser window matches when it has a tab group with exactly this name (read from the tab strip, see `ChromeTabGroups`).
+    var tabGroup: String? = nil
 
     /// Whether the rule says anything about where the window is (any of the four numbers).
     var hasPlace: Bool { x != nil || y != nil || width != nil || height != nil }
@@ -138,6 +140,8 @@ struct PinCandidate: Equatable {
     var size: CGSize?
     /// URLs of every tab of the window, real ones (see `PinResolver.realURL`). Empty when unknown or not a browser window.
     var urls: [String] = []
+    /// Names of the named tab groups the window has (any tab, visible or not). Empty when unknown.
+    var tabGroups: [String] = []
 }
 
 enum PinResolver {
@@ -160,7 +164,8 @@ enum PinResolver {
            !c.title.localizedCaseInsensitiveContains(needle) { return false }
         if let needle = rule.urlContains, !needle.isEmpty,
            !c.urls.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) { return false }
-        return rule.hasPlace || !(rule.titleContains ?? "").isEmpty || !(rule.urlContains ?? "").isEmpty
+        if let group = rule.tabGroup, !group.isEmpty, !c.tabGroups.contains(group) { return false }
+        return rule.hasPlace || !(rule.titleContains ?? "").isEmpty || !(rule.urlContains ?? "").isEmpty || !(rule.tabGroup ?? "").isEmpty
     }
 
     /// The new order of `candidates` as indices into the input: windows matching rule 0 first, then rule 1, …;
@@ -256,6 +261,31 @@ enum BrowserSnapshot {
         if value.contains("%3A") || value.contains("%2F") { value = value.removingPercentEncoding ?? value }
         return value.isEmpty ? nil : value
     }
+
+    /// The tab group the window's visible tab belongs to, read from the title Chrome gives the window
+    /// (`… - Ike グループの一部 - Google Chrome`). Nil for a tab outside any group and for the unnamed group
+    /// (`… - 名前のないグループの一部 - …`), which cannot tell windows apart.
+    static func tabGroupName(inTitle title: String) -> String? {
+        let suffix = "グループの一部"
+        for part in title.components(separatedBy: " - ") where part.hasSuffix(suffix) {
+            let name = part.dropLast(suffix.count).trimmingCharacters(in: .whitespaces)
+            if name.isEmpty || name == "名前のない" { return nil }
+            return name
+        }
+        return nil
+    }
+
+    /// The group name in the accessibility title of a tab-strip group header
+    /// (` グループ「1」 - 21 個のタブ • …` → `1`). Nil for the unnamed group (` 名前のないグループ - 17 個のタブ • …`) and for anything else.
+    static func tabGroupName(inAxTitle title: String) -> String? {
+        guard let open = title.range(of: "グループ「"), let close = title.range(of: "」 - ", range: open.upperBound..<title.endIndex) else { return nil }
+        let name = String(title[open.upperBound..<close.lowerBound])
+        guard !name.isEmpty, title[close.upperBound...].contains("個のタブ") else { return nil }
+        return name
+    }
+
+    /// The text a title carries when a tab of group `name` is showing; what a "tab group" pin rule looks for.
+    static func tabGroupMarker(_ name: String) -> String { name + " グループの一部" }
 
     /// A short key to pin by: host plus up to three path segments of an `http(s)` address (no query, no fragment).
     /// `https://mail.google.com/mail/u/0/#inbox` → `mail.google.com/mail/u/0`.
