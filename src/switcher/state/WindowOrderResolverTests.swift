@@ -275,6 +275,12 @@ final class PinResolverTests: XCTestCase {
         XCTAssertEqual(PinResolver.dropSlot(ruleIndices: rules, dropBefore: 2, dragged: 2), 3)   // dropped where it is: same slot
         // two tiles on one rule count once
         XCTAssertEqual(PinResolver.dropSlot(ruleIndices: [0, 1, 1, 2, nil], dropBefore: 3, dragged: 4), 3)
+        // rules that have no tile here (other monitor, closed window) still hold their numbers: rules 0, 1 and 3 are hidden
+        let hidden: [Int?] = [2, 4, 5, nil]
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: hidden, dropBefore: 1, dragged: 3), 4)   // unpinned, behind rule 2
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: hidden, dropBefore: 0, dragged: 3), 1)   // unpinned, in front of everything
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: hidden, dropBefore: 3, dragged: 0), 6)   // rule 2 moved behind rule 5 (all 6 rules, 0-based 2 -> 5)
+        XCTAssertEqual(PinResolver.dropSlot(ruleIndices: hidden, dropBefore: 2, dragged: 2), 6)   // rule 5 dropped where it is, behind rule 4: stays last
     }
 
     func testFirstMatchIndex() {

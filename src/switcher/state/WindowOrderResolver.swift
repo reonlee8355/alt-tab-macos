@@ -185,16 +185,19 @@ enum PinResolver {
     }
 
     /// The 1-based slot a tile gets when it is dropped in front of the displayed tile at `dropBefore` (`tiles.count` = after the last).
-    /// `ruleIndices[i]` is the rule that claims displayed tile `i` (nil = not pinned); `dragged` is the tile being moved.
-    /// Pinned tiles come first, in rule order, so the slot is "one more than the number of rules before the drop point", counting the
-    /// dragged tile's own rule out (it is removed before it is put back in, see `placing`). A drop among unpinned tiles appends.
+    /// `ruleIndices[i]` is the index, in the FULL rule list, of the rule that claims displayed tile `i` (nil = not pinned); `dragged` is the
+    /// tile being moved. The tile goes right behind the last rule that has a tile in front of the drop point, so rules without a tile on
+    /// this screen (another monitor, a window that is closed) are stepped over instead of miscounted. The dragged tile's own rule is
+    /// removed first (see `placing`), which shifts the rules behind it down by one.
     static func dropSlot(ruleIndices: [Int?], dropBefore: Int, dragged: Int) -> Int {
         let draggedRule = ruleIndices.indices.contains(dragged) ? ruleIndices[dragged] : nil
-        var before = Set<Int>()
+        var last: Int?
         for i in 0..<min(max(dropBefore, 0), ruleIndices.count) where i != dragged {
-            if let r = ruleIndices[i], r != draggedRule { before.insert(r) }
+            if let r = ruleIndices[i], r != draggedRule { last = max(last ?? r, r) }
         }
-        return before.count + 1
+        guard let last else { return 1 }
+        if let d = draggedRule, d < last { return last + 1 }
+        return last + 2
     }
 
     /// Index of the first rule that claims `candidate` (the rule that decides where that window sits now).
