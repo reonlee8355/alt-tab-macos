@@ -250,7 +250,7 @@ class CliServer {
                 onlyFrontmostApp: filters.appsToShow == .active,
                 excludeFrontmostApp: filters.appsToShow == .nonActive,
                 hideHidden: filters.showHiddenWindows == .hide,
-                hideWindowless: filters.showWindowlessApps == .hide,
+                hideWindowless: filters.showWindowlessApps == .hide && !PinStore.keepsTileWithoutWindow(w),
                 hideFullscreen: filters.showFullscreenWindows == .hide,
                 hideMinimized: filters.showMinimizedWindows == .hide,
                 onlyVisibleSpaces: filters.spacesToShow == .visible,

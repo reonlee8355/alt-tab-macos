@@ -200,6 +200,12 @@ enum PinResolver {
         return last + 2
     }
 
+    /// Whether an app-wide rule pins `bundleId`. Such an app keeps its tile (an icon) even while it has no window.
+    static func pinsWholeApp(_ bundleId: String?, in rules: [PinRule]) -> Bool {
+        guard let bundleId else { return false }
+        return rules.contains { $0.appWide == true && $0.bundleId == bundleId }
+    }
+
     /// Index of the first rule that claims `candidate` (the rule that decides where that window sits now).
     static func firstMatchIndex(_ candidate: PinCandidate, in rules: [PinRule]) -> Int? {
         rules.firstIndex { matches($0, candidate) }

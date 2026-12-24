@@ -283,6 +283,17 @@ final class PinResolverTests: XCTestCase {
         XCTAssertEqual(PinResolver.dropSlot(ruleIndices: hidden, dropBefore: 2, dragged: 2), 6)   // rule 5 dropped where it is, behind rule 4: stays last
     }
 
+    func testPinsWholeAppOnlyForAppWideRules() {
+        let app = PinRule(bundleId: "com.example.app", x: nil, y: nil, width: nil, height: nil, titleContains: nil, name: nil, appWide: true)
+        XCTAssertTrue(PinResolver.pinsWholeApp("com.example.app", in: [left, app]))
+        XCTAssertFalse(PinResolver.pinsWholeApp(chrome, in: [left, app]))   // pinned by place, not as an app
+        XCTAssertFalse(PinResolver.pinsWholeApp("com.example.other", in: [left, app]))
+        XCTAssertFalse(PinResolver.pinsWholeApp(nil, in: [left, app]))
+        // the windowless tile has no place or size, yet sits in the slot of the app-wide rule
+        let windowless = PinCandidate(bundleId: "com.example.app", title: "App", position: nil, size: nil)
+        XCTAssertEqual(PinResolver.pinnedFirst([c(title: "x"), windowless], rules: [app]), [1, 0])
+    }
+
     func testFirstMatchIndex() {
         let list = [left, right]
         XCTAssertEqual(PinResolver.firstMatchIndex(c(at: rightFrame.0, rightFrame.1), in: list), 1)

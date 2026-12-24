@@ -156,7 +156,7 @@ class Windows {
             onlyFrontmostApp: f.appsToShow == .active,
             excludeFrontmostApp: f.appsToShow == .nonActive,
             hideHidden: f.showHiddenWindows == .hide,
-            hideWindowless: f.showWindowlessApps == .hide,
+            hideWindowless: f.showWindowlessApps == .hide && !PinStore.keepsTileWithoutWindow(window),
             hideFullscreen: f.showFullscreenWindows == .hide,
             hideMinimized: f.showMinimizedWindows == .hide,
             onlyVisibleSpaces: f.spacesToShow == .visible,
@@ -970,6 +970,12 @@ enum PinStore {
         return result
     }
 
+    /// An app pinned as a whole stays in the dense grid when it is running without a window (an app that updated itself and
+    /// relaunched in the background, say), whatever "Windowless apps" is set to. Picking the tile reopens it like the Dock does.
+    static func keepsTileWithoutWindow(_ window: Window) -> Bool {
+        window.isWindowlessApp && Appearance.usesDenseGrid && PinResolver.pinsWholeApp(window.application.bundleIdentifier, in: rules)
+    }
+
     /// 1-based slot whose rule currently claims `window`, if any.
     static func slot(of window: Window) -> Int? {
         PinResolver.firstMatchIndex(candidates(for: [window], rules: rules)[0], in: rules).map { $0 + 1 }
@@ -1017,7 +1023,7 @@ enum PinStore {
     /// Drops every rule that no current window matches (a window that moved, an app that was closed). Rules of a window that
     /// is merely off-screen still match; only rules with nothing behind them go.
     static func pruneUnmatched(_ windows: [Window]) {
-        let candidates = windows.filter { !$0.isWindowlessApp }.map { candidate(for: $0) }
+        let candidates = windows.map { candidate(for: $0) }   // windowless apps too: they have no place, so only app-wide rules match
         save(rules.filter { rule in candidates.contains { PinResolver.matches(rule, $0) } })
     }
 }
